@@ -28,6 +28,7 @@ from f1.helpers.browser import (
     scrape_url_table,
 )
 from f1.helpers.constants import (
+    CURATED_LOCATION_COORDINATES,
     DATA_START_YEAR,
     F1SITE_MANIFEST_TABLE,
     FASTF1_CACHE_PATH,
@@ -39,6 +40,7 @@ from f1.helpers.constants import (
     JOLPI_DRIVERS_SOURCE,
     JOLPI_DRIVERS_URL,
     MAX_ROUNDS_BLOB,
+    PHOTON_LOCATION_ALIASES,
     PHOTON_LOCATIONS_BLOB,
     RAW_CONTAINER,
     SESSION_SUFFIXES_BY_SESSION_TYPE,
@@ -1016,9 +1018,15 @@ class ExtractPhoton:
         circuits["cleaned_place"] = circuits["name"].apply(clean_circuit_name)
         circuits = circuits.drop_duplicates(subset=["cleaned_place"])
         existing_locations = self._load_existing_locations()
-        known_places = set(
-            existing_locations.get("cleaned_name", pd.Series(dtype=str)).dropna()
-        )
+        if {"latitude", "longitude"}.issubset(existing_locations.columns):
+            has_coordinates = (
+                existing_locations["latitude"].notna()
+                & existing_locations["longitude"].notna()
+            )
+            existing_locations = existing_locations.loc[has_coordinates].copy()
+        else:
+            existing_locations = existing_locations.iloc[0:0].copy()
+        known_places = set(existing_locations["cleaned_name"].dropna())
         pending = circuits[~circuits["cleaned_place"].isin(known_places)]
 
         print(f"\nLooking up locations for {len(pending)} new circuits...")
@@ -1026,11 +1034,20 @@ class ExtractPhoton:
         failures = {"no_coords": [], "no_elev": [], "error": []}
         for index, (_, circuit) in enumerate(pending.iterrows(), start=1):
             place = circuit["cleaned_place"]
-            result = get_location_data(
-                place,
-                circuit["location"],
-                circuit["country"],
-            )
+            coordinates = CURATED_LOCATION_COORDINATES.get(place)
+            if coordinates is not None:
+                result = {
+                    "latitude": coordinates[0],
+                    "longitude": coordinates[1],
+                    "elevation": None,
+                }
+            else:
+                lookup_name = PHOTON_LOCATION_ALIASES.get(place, place)
+                result = get_location_data(
+                    lookup_name,
+                    circuit["location"],
+                    circuit["country"],
+                )
             if isinstance(result, dict):
                 new_locations.append(
                     {
@@ -1052,12 +1069,21 @@ class ExtractPhoton:
                 )
             print_progress_bar(index, len(pending))
 
-        locations = pd.concat(
-            [existing_locations, pd.DataFrame(new_locations)],
-            ignore_index=True,
+        new_locations_df = pd.DataFrame(new_locations)
+        location_frames = [
+            frame
+            for frame in (existing_locations, new_locations_df)
+            if not frame.empty
+        ]
+        locations = (
+            pd.concat(location_frames, ignore_index=True)
+            if location_frames
+            else existing_locations
         )
         if not locations.empty:
-            locations = locations.drop_duplicates(subset=["cleaned_name"], keep="last")
+            locations = locations.drop_duplicates(
+                subset=["cleaned_name"], keep="last"
+            ).reset_index(drop=True)
         upload_df_to_blob(locations, RAW_CONTAINER, PHOTON_LOCATIONS_BLOB)
         for failure, places in failures.items():
             if places:

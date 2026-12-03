@@ -29,6 +29,13 @@ WIKIPEDIA_CIRCUITS_URL = "https://en.wikipedia.org/wiki/List_of_Formula_One_circ
 MAX_ROUNDS_BLOB = "max_rounds.parquet"
 WIKIPEDIA_CIRCUITS_BLOB = "circuits_raw.parquet"
 PHOTON_LOCATIONS_BLOB = "locations_raw.parquet"
+PHOTON_LOCATION_ALIASES = {
+    "Suzuka International Racing Course": "Suzuka Circuit",
+    "TI Circuit Aida": "Okayama International Circuit",
+}
+CURATED_LOCATION_COORDINATES = {
+    "Caesars Palace Grand Prix Circuit": (36.1223611111, -115.1755277778),
+}
 JOLPI_DRIVERS_URL = "https://api.jolpi.ca/f1/alpha/core/drivers/"
 JOLPI_DRIVERS_BLOB_PREFIX = "jolpi/drivers"
 JOLPI_DRIVER_COLUMNS = [
