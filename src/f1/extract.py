@@ -8,9 +8,10 @@ import requests
 from azure.core.exceptions import ResourceNotFoundError
 from fastf1.core import Session
 from fastf1.exceptions import DataNotLoadedError, RateLimitExceededError
-from selenium.common.exceptions import NoSuchElementException
+from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.webdriver import WebDriver
+from selenium.webdriver.support.ui import WebDriverWait
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, RowMapping
 
@@ -24,7 +25,8 @@ from f1.helpers.browser import (
     create_browser,
     get_date,
     get_track,
-    print_progress_bar,
+    log_progress,
+    read_table_rows,
     scrape_url_table,
 )
 from f1.helpers.constants import (
@@ -58,7 +60,31 @@ logger = logging.getLogger(__name__)
 
 
 class NoSessionDataError(ValueError):
-    pass
+    def __init__(self, message: str, circuit_name: str | None = None) -> None:
+        super().__init__(message)
+        self.circuit_name = circuit_name
+
+
+class RaceResultsNotPublishedError(ValueError):
+    def __init__(self, message: str, circuit_name: str | None = None) -> None:
+        super().__init__(message)
+        self.circuit_name = circuit_name
+
+
+# The first-cell link of every results-index row, read in one script call so a
+# re-render cannot leave stale element references.
+RACE_LINKS_JS = """
+const links = [];
+for (const table of document.querySelectorAll('table')) {
+  const trs = table.querySelectorAll('tr');
+  for (let i = 1; i < trs.length; i++) {
+    const cell = trs[i].querySelector('td');
+    const link = cell && cell.querySelector('a');
+    if (link && link.href) links.push(link.href);
+  }
+}
+return links;
+"""
 
 
 class ExtractF1Site:
@@ -66,46 +92,48 @@ class ExtractF1Site:
         self._conn = conn
 
     def extract(self) -> None:
+        logger.info("F1 site extraction started")
+        self._ensure_manifest_circuit_column()
         self.discover_sessions()
         self.extract_pending_sessions()
         self.extract_max_rounds()
+        logger.info("F1 site extraction finished")
+
+    def _ensure_manifest_circuit_column(self) -> None:
+        self._conn.execute(
+            text(
+                f"alter table {F1SITE_MANIFEST_TABLE} "
+                "add column if not exists circuit_name text"
+            )
+        )
+        self._conn.commit()
 
     def discover_sessions(self) -> None:
-        print("\nDiscovering F1 session URLs...")
+        newest_year = datetime.now().year
+        years = self._years_to_discover(newest_year)
+        if not years:
+            logger.info("No seasons need URL discovery")
+            return
+        logger.info("Discovering F1 session URLs for %s", years)
         browser = create_browser()
         sessions = []
-        newest_year = datetime.now().year
 
         try:
-            for year in range(2001, newest_year + 1):
+            for index, year in enumerate(years, start=1):
                 index_url = f"https://www.formula1.com/en/results/{year}/races"
                 browser.get(index_url)
+                read_table_rows(browser)  # waits for the results table to render
 
                 round_number = 0
-                for table in browser.find_elements(By.TAG_NAME, "table"):
-                    rows = table.find_elements(By.TAG_NAME, "tr")[1:]
-                    for row in rows:
-                        cells = row.find_elements(By.TAG_NAME, "td")
-                        if not cells:
-                            continue
-                        try:
-                            race_url = (
-                                cells[0]
-                                .find_element(By.TAG_NAME, "a")
-                                .get_attribute("href")
-                            )
-                        except NoSuchElementException:
-                            continue
-                        if not race_url:
-                            continue
+                for race_url in browser.execute_script(RACE_LINKS_JS) or []:
+                    round_number += 1
+                    for session in self._expand_race_url_to_session_urls(
+                        race_url, year
+                    ):
+                        sessions.append({**session, "round_number": round_number})
 
-                        round_number += 1
-                        for session in self._expand_race_url_to_session_urls(
-                            race_url, year
-                        ):
-                            sessions.append({**session, "round_number": round_number})
-
-                print_progress_bar(year - 2000, newest_year - 2000)
+                logger.info("Found %d races on the %d results index", round_number, year)
+                log_progress(index, len(years), label="Discovering seasons")
         finally:
             browser.quit()
 
@@ -121,7 +149,34 @@ class ExtractF1Site:
                 sessions,
             )
             self._conn.commit()
-        print(f"\nDiscovered {len(sessions)} session URLs.\n")
+        logger.info(
+            "Discovered %d session URLs (new ones added to the manifest as pending)",
+            len(sessions),
+        )
+
+    def _years_to_discover(self, newest_year: int) -> list[int]:
+        """Seasons whose results index must be read for new race URLs.
+
+        A past season's races are all listed once it is over, so a season already
+        in the manifest is skipped. The current and previous season are always
+        re-read: the previous one may have been discovered before it ended.
+        """
+        known = set(
+            self._conn.execute(
+                text(f"select distinct year from {F1SITE_MANIFEST_TABLE}")
+            ).scalars()
+        )
+        years = [
+            year
+            for year in range(2001, newest_year + 1)
+            if year not in known or year >= newest_year - 1
+        ]
+        logger.info(
+            "%d season(s) already discovered; re-reading %s",
+            len(set(range(2001, newest_year + 1)) - set(years)),
+            years,
+        )
+        return years
 
     def extract_pending_sessions(self) -> None:
         """Scrape pending or failed session pages and update their manifest status."""
@@ -138,9 +193,10 @@ class ExtractF1Site:
             .all()
         )
         if not sessions:
-            print("No pending session pages to scrape.\n")
+            logger.info("No pending F1 session pages to scrape")
             return
 
+        logger.info("Scraping %d pending/failed F1 session pages", len(sessions))
         browser = create_browser()
         failures = []
         unavailable = 0
@@ -148,12 +204,14 @@ class ExtractF1Site:
             for index, session in enumerate(sessions, start=1):
                 try:
                     data = self._scrape_session(session, browser)
+                    circuit_name = self._get_page_circuit_name(data, browser)
                     blob_name = self._blob_name(session)
                     content_sha256 = upload_df_to_blob(data, RAW_CONTAINER, blob_name)
                     self._conn.execute(
                         text(f"""
                             update {F1SITE_MANIFEST_TABLE}
                             set status = 'success',
+                                circuit_name = coalesce(:circuit_name, circuit_name),
                                 blob_name = :blob_name,
                                 content_sha256 = :content_sha256,
                                 scraped_at = now()
@@ -161,59 +219,103 @@ class ExtractF1Site:
                             """),
                         {
                             "url": session["url"],
+                            "circuit_name": circuit_name,
                             "blob_name": blob_name,
                             "content_sha256": content_sha256,
                         },
                     )
                     self._conn.commit()
-                except NoSessionDataError:
+                    logger.info(
+                        "Scraped %s %s round %s: %d rows -> %s",
+                        session["year"],
+                        session["session_type"],
+                        session["round_number"],
+                        len(data),
+                        blob_name,
+                    )
+                except NoSessionDataError as error:
                     self._conn.rollback()
                     unavailable += 1
+                    logger.info(
+                        "No data for %s; marked unavailable (%s)", session["url"], error
+                    )
                     self._conn.execute(
                         text(f"""
                             update {F1SITE_MANIFEST_TABLE}
                             set status = 'unavailable',
+                                circuit_name = coalesce(:circuit_name, circuit_name),
                                 blob_name = null,
                                 content_sha256 = null,
                                 scraped_at = null
                             where url = :url
                             """),
-                        {"url": session["url"]},
+                        {
+                            "url": session["url"],
+                            "circuit_name": error.circuit_name,
+                        },
                     )
                     self._conn.commit()
                 except Exception as error:
                     self._conn.rollback()
                     failures.append(session["url"])
                     logger.warning(
-                        "Failed to scrape %s (%s)",
+                        "Failed to scrape %s (%s: %s); it stays retryable",
                         session["url"],
                         type(error).__name__,
+                        error,
                     )
                     self._conn.execute(
                         text(f"""
                             update {F1SITE_MANIFEST_TABLE}
                             set status = 'failed',
+                                circuit_name = coalesce(:circuit_name, circuit_name),
                                 blob_name = null,
                                 content_sha256 = null,
                                 scraped_at = null
                             where url = :url
                             """),
-                        {"url": session["url"]},
+                        {
+                            "url": session["url"],
+                            "circuit_name": getattr(error, "circuit_name", None),
+                        },
                     )
                     self._conn.commit()
-                print_progress_bar(index, len(sessions))
+                log_progress(index, len(sessions), label="Scraping F1 sessions")
         finally:
             browser.quit()
 
-        if unavailable:
-            print(
-                f"{unavailable} session page(s) had no data and were marked unavailable."
-            )
+        logger.info(
+            "F1 session scrape finished: %d succeeded, %d unavailable, %d failed",
+            len(sessions) - unavailable - len(failures),
+            unavailable,
+            len(failures),
+        )
         if failures:
-            print(
-                f"\n{len(failures)} URL(s) failed; their manifest entries remain "
-                "retryable. Run the scraper again to retry them.\n"
+            logger.warning(
+                "%d URL(s) failed; their manifest entries remain retryable. "
+                "Run the scraper again to retry them: %s",
+                len(failures),
+                failures[:10],
             )
+
+    @staticmethod
+    def _get_page_circuit_name(data: pd.DataFrame, browser: WebDriver) -> str | None:
+        if "circuit_name" in data.columns:
+            names = (
+                data["circuit_name"]
+                .dropna()
+                .astype(str)
+                .str.strip()
+                .loc[lambda values: values.ne("")]
+                .unique()
+            )
+            if len(names) > 1:
+                raise ValueError(
+                    f"Page contains multiple circuit names: {names.tolist()}"
+                )
+            if len(names) == 1:
+                return names[0]
+        return get_track(browser)[0]
 
     def _scrape_session(self, session: RowMapping, browser: WebDriver) -> pd.DataFrame:
         session_type = session["session_type"]
@@ -408,11 +510,16 @@ class ExtractF1Site:
         )
         if not isinstance(data, pd.DataFrame) or data.empty:
             if not self._page_has_result_rows(browser):
+                circuit_name, _ = get_track(browser)
                 if session_type != "race-result":
                     raise NoSessionDataError(
-                        f"No result rows are listed for {session_type}"
+                        f"No result rows are listed for {session_type}",
+                        circuit_name,
                     )
-                raise ValueError("The required race-result page has no result rows")
+                raise RaceResultsNotPublishedError(
+                    "The required race-result page has no result rows",
+                    circuit_name,
+                )
             raise ValueError("The page did not contain any rows matching its parser")
         driver_codes = self.extract_driver_codes(
             browser, min_col=min_col, max_col=max_col
@@ -454,12 +561,10 @@ class ExtractF1Site:
 
     @staticmethod
     def _page_has_result_rows(browser: WebDriver) -> bool:
-        for table in browser.find_elements(By.TAG_NAME, "table"):
-            for row in table.find_elements(By.TAG_NAME, "tr")[1:]:
-                cells = row.find_elements(By.TAG_NAME, "td")
-                if len(cells) >= 3 and any(cell.text.strip() for cell in cells):
-                    return True
-        return False
+        return any(
+            len(row["cells"]) >= 3 and any(row["cells"])
+            for row in read_table_rows(browser)
+        )
 
     @staticmethod
     def _blob_name(session: RowMapping) -> str:
@@ -470,65 +575,99 @@ class ExtractF1Site:
 
     @staticmethod
     def extract_driver_codes(browser: WebDriver, min_col: int, max_col: int) -> list:
-        driver_codes = []
-        for table in browser.find_elements(By.TAG_NAME, "table"):
-            for row in table.find_elements(By.TAG_NAME, "tr")[1:]:
-                cells = row.find_elements(By.TAG_NAME, "td")
-                if not min_col <= len(cells) <= max_col:
-                    continue
-                code = None
-                for cell in cells:
-                    for span in cell.find_elements(By.TAG_NAME, "span"):
-                        classes = span.get_attribute("class") or ""
-                        text_content = (span.get_attribute("textContent") or "").strip()
-                        if "md:hidden" in classes.split() and text_content:
-                            code = text_content
-                            break
-                    if code:
-                        break
-                driver_codes.append(code)
-        return driver_codes
+        return [
+            row["code"]
+            for row in read_table_rows(browser)
+            if min_col <= len(row["cells"]) <= max_col
+        ]
+
+    @staticmethod
+    def _stored_max_rounds() -> dict[int, int]:
+        try:
+            stored = download_df_from_blob(RAW_CONTAINER, MAX_ROUNDS_BLOB)
+        except ResourceNotFoundError:
+            return {}
+        return {
+            int(year): int(rounds)
+            for year, rounds in zip(stored["year"], stored["max_rounds"])
+        }
+
+    @staticmethod
+    def _count_season_rounds(browser: WebDriver, year: int) -> int:
+        """Distinct, not called-off round numbers on the season page (0 if none render).
+
+        Reads the rendered text in one script call: the page's HTML says "Round 1"
+        and only CSS shows it as "ROUND 1", so XPath text() matching finds nothing.
+        """
+        browser.get(f"https://www.formula1.com/en/racing/{year}")
+        script = (
+            "return Array.from(document.querySelectorAll("
+            f"'a[href*=\"/racing/{year}/\"]'), a => a.innerText);"
+        )
+        try:
+            card_texts = WebDriverWait(browser, 10).until(
+                lambda driver: [
+                    card
+                    for card in driver.execute_script(script)
+                    if re.match(r"\s*ROUND\s+\d+", card.upper())
+                ]
+                or False
+            )
+        except TimeoutException:
+            return 0
+        rounds = set()
+        for card in card_texts:
+            upper = card.upper()
+            if "CALLED OFF" in upper:
+                continue
+            rounds.add(int(re.match(r"\s*ROUND\s+(\d+)", upper).group(1)))
+        return len(rounds)
 
     def extract_max_rounds(self) -> None:
-        years = range(DATA_START_YEAR, date.today().year + 1)
-        browser = create_browser()
-        max_rounds = []
-        try:
-            for index, year in enumerate(years, start=1):
-                browser.get(f"https://www.formula1.com/en/racing/{year}")
-                data = browser.find_elements(
-                    By.XPATH, "//*[contains(text(), 'ROUND ')]"
-                )
-                valid_rounds = []
-
-                for item in data:
-                    number = "".join(filter(str.isdigit, item.text))
-                    if not number:
-                        continue
-                    number = int(number)
-
-                    try:
-                        card = item.find_element(
-                            By.XPATH,
-                            "./ancestor::div[count(.//*[contains(text(), 'ROUND ')]) = 1][last()]",
+        current_year = date.today().year
+        years = range(DATA_START_YEAR, current_year + 1)
+        stored = self._stored_max_rounds()
+        # A finished season's round count never changes: reuse it once it is known.
+        to_fetch = [
+            year
+            for year in years
+            if year >= current_year - 1 or stored.get(year, 0) <= 0
+        ]
+        logger.info(
+            "Counting scheduled rounds: reusing %d stored season(s), reading %s",
+            len(years) - len(to_fetch),
+            to_fetch,
+        )
+        max_rounds = {year: stored[year] for year in years if year not in to_fetch}
+        if to_fetch:
+            browser = create_browser()
+            try:
+                for index, year in enumerate(to_fetch, start=1):
+                    count = self._count_season_rounds(browser, year)
+                    if count:
+                        logger.info("%d has %d scheduled rounds", year, count)
+                    else:
+                        logger.warning(
+                            "Found no rounds on the %d season page; keeping the "
+                            "stored count (%s)",
+                            year,
+                            stored.get(year, 0),
                         )
-                        if "CALLED OFF" in card.text.upper():
-                            continue
-                    except Exception:
-                        print(f"Error finding {year} round {number} card")
-
-                    valid_rounds.append(number)
-
-                max_rounds.append({"year": year, "max_rounds": len(valid_rounds)})
-                print_progress_bar(index, len(years))
-        finally:
-            browser.quit()
+                        count = stored.get(year, 0)
+                    max_rounds[year] = count
+                    log_progress(index, len(to_fetch), label="Counting rounds")
+            finally:
+                browser.quit()
+        max_rounds = [
+            {"year": year, "max_rounds": max_rounds[year]} for year in years
+        ]
 
         upload_df_to_blob(
             pd.DataFrame(max_rounds),
             container_name=RAW_CONTAINER,
             blob_name=MAX_ROUNDS_BLOB,
         )
+        logger.info("Stored round counts in %s", MAX_ROUNDS_BLOB)
 
 
 class ExtractFastF1:
@@ -539,23 +678,37 @@ class ExtractFastF1:
         FASTF1_CACHE_PATH.mkdir(parents=True, exist_ok=True)
         fastf1.Cache.configure(cache_dir=str(FASTF1_CACHE_PATH))
         logging.getLogger("fastf1").setLevel(logging.CRITICAL)
+        logger.info("FastF1 extraction started (cache: %s)", FASTF1_CACHE_PATH)
         sessions = self.discover_sessions()
         self.extract_pending_sessions()
+        logger.info("FastF1 extraction finished")
         return sessions
 
     def discover_sessions(self) -> list[dict]:
-        print("\nDiscovering FastF1 event schedules...")
+        newest_year = date.today().year
+        logger.info(
+            "Discovering FastF1 event schedules for %d-%d",
+            FASTF1_START_YEAR,
+            newest_year,
+        )
         event_records = []
         session_records = []
-        newest_year = date.today().year
 
         for year in range(FASTF1_START_YEAR, newest_year + 1):
             schedule = fastf1.get_event_schedule(year, include_testing=False)
             events, sessions = self._schedule_records(schedule, year)
             event_records.extend(events)
             session_records.extend(sessions)
-            print_progress_bar(
-                year - FASTF1_START_YEAR + 1, newest_year - FASTF1_START_YEAR + 1
+            logger.info(
+                "FastF1 %d schedule: %d events, %d sessions",
+                year,
+                len(events),
+                len(sessions),
+            )
+            log_progress(
+                year - FASTF1_START_YEAR + 1,
+                newest_year - FASTF1_START_YEAR + 1,
+                label="FastF1 schedules",
             )
 
         if event_records:
@@ -620,8 +773,10 @@ class ExtractFastF1:
                 """)
             )
         self._conn.commit()
-        print(
-            f"\nDiscovered {len(event_records)} FastF1 events and {len(session_records)} sessions.\n"
+        logger.info(
+            "Discovered %d FastF1 events and %d sessions",
+            len(event_records),
+            len(session_records),
         )
         return session_records
 
@@ -741,9 +896,10 @@ class ExtractFastF1:
             .all()
         )
         if not sessions:
-            print("No pending FastF1 sessions to extract.\n")
+            logger.info("No pending FastF1 sessions to extract")
             return
 
+        logger.info("Extracting %d pending/failed FastF1 sessions", len(sessions))
         failures = []
         rate_limited = False
         for index, session_info in enumerate(sessions, start=1):
@@ -760,11 +916,18 @@ class ExtractFastF1:
                     session_info["session_name"],
                 )
                 logger.debug("FastF1 rate-limit details: %s", error)
-                print_progress_bar(index, len(sessions))
+                log_progress(index, len(sessions), label="FastF1 sessions")
                 break
             except Exception as error:
                 self._conn.rollback()
                 failures.append((session_info, error))
+                logger.warning(
+                    "FastF1 %s %s %s failed (%s); marked failed for retry",
+                    session_info["season_year"],
+                    session_info["event_name"],
+                    session_info["session_name"],
+                    type(error).__name__,
+                )
                 self._conn.execute(
                     text(f"""
                         update {FASTF1_SESSION_TABLE}
@@ -784,15 +947,17 @@ class ExtractFastF1:
                     },
                 )
                 self._conn.commit()
-            print_progress_bar(index, len(sessions))
+            log_progress(index, len(sessions), label="FastF1 sessions")
 
         if rate_limited:
-            print(
-                "\nFastF1 rate limit reached. Remaining sessions are still pending "
-                "and can be resumed on a later run.\n"
+            logger.warning(
+                "FastF1 rate limit reached. Remaining sessions are still pending "
+                "and can be resumed on a later run."
             )
         if failures:
-            print(f"{len(failures)} FastF1 session(s) failed; they will be retried.")
+            logger.warning(
+                "%d FastF1 session(s) failed; they will be retried", len(failures)
+            )
             for session_info, error in failures:
                 logger.error(
                     "FastF1 extraction failed for %s %s %s: %s",
@@ -808,6 +973,12 @@ class ExtractFastF1:
             session_info["event_name"],
             session_info["session_name"],
         )
+        logger.info(
+            "Loading FastF1 %s %s %s",
+            session_info["season_year"],
+            session_info["event_name"],
+            session_info["session_name"],
+        )
         session.load(laps=True, telemetry=False, weather=True, messages=True)
 
         frames = {
@@ -818,6 +989,11 @@ class ExtractFastF1:
                 ("messages", "race_control_messages"),
             )
         }
+        laps = frames["laps"]
+        results = self._get_loaded_frame(session, "results")
+        if not laps.empty:
+            frames["laps"] = self._attach_driver_names_to_laps(laps, results)
+
         blob_names = {}
         for data_type, frame in frames.items():
             if not isinstance(frame, pd.DataFrame) or frame.empty:
@@ -833,6 +1009,18 @@ class ExtractFastF1:
             blob_names[f"{data_type}_blob_name"] = blob_name
 
         has_data = any(blob_names.values())
+        logger.info(
+            "FastF1 %s %s %s: %s",
+            session_info["season_year"],
+            session_info["event_name"],
+            session_info["session_name"],
+            ", ".join(
+                f"{name}={len(frame) if isinstance(frame, pd.DataFrame) else 0} rows"
+                for name, frame in frames.items()
+            )
+            if has_data
+            else "no data (marked no_data)",
+        )
         self._conn.execute(
             text(f"""
                 update {FASTF1_SESSION_TABLE}
@@ -865,6 +1053,44 @@ class ExtractFastF1:
             return pd.DataFrame()
 
     @staticmethod
+    def _attach_driver_names_to_laps(
+        laps: pd.DataFrame, results: pd.DataFrame
+    ) -> pd.DataFrame:
+        required_result_columns = {"DriverNumber", "FullName"}
+        missing = required_result_columns.difference(results.columns)
+        if missing:
+            raise ValueError(
+                f"FastF1 results are missing driver identity columns: {sorted(missing)}"
+            )
+        if "DriverNumber" not in laps.columns:
+            raise ValueError("FastF1 laps are missing DriverNumber")
+
+        driver_names = results[["DriverNumber", "FullName"]].copy()
+        driver_names["DriverNumber"] = driver_names["DriverNumber"].astype(str)
+        if driver_names["DriverNumber"].duplicated().any():
+            raise ValueError("FastF1 results contain duplicate driver numbers")
+        name_by_number = driver_names.set_index("DriverNumber")["FullName"]
+        laps = laps.copy()
+        laps["DriverNumber"] = laps["DriverNumber"].astype(str)
+        laps["DriverName"] = laps["DriverNumber"].map(name_by_number)
+        logger.info(
+            "Attached result names to %d laps for %d drivers",
+            len(laps),
+            laps["DriverNumber"].nunique(),
+        )
+        if laps["DriverName"].isna().any():
+            missing_numbers = (
+                laps.loc[laps["DriverName"].isna(), "DriverNumber"]
+                .drop_duplicates()
+                .tolist()
+            )
+            raise ValueError(
+                "FastF1 laps have no matching result name for driver numbers: "
+                f"{missing_numbers[:10]}"
+            )
+        return laps
+
+    @staticmethod
     def _blob_name(session_info: RowMapping, data_type: str) -> str:
         event_slug = re.sub(
             r"[^a-z0-9]+", "-", session_info["event_name"].lower()
@@ -883,13 +1109,11 @@ class ExtractJolpiDrivers:
     def extract(self) -> None:
         current_year = date.today().year
         container = get_blob_container_client(RAW_CONTAINER)
-        existing_blobs = set(
-            list_blobs(container, JOLPI_DRIVERS_SOURCE)["blob_name"]
-        )
+        existing_blobs = set(list_blobs(container, JOLPI_DRIVERS_SOURCE)["blob_name"])
         extracted_years = []
 
-        print(
-            f"\nExtracting Jolpi driver metadata for {DATA_START_YEAR}-{current_year}..."
+        logger.info(
+            "Extracting Jolpi driver metadata for %d-%d", DATA_START_YEAR, current_year
         )
         years = range(DATA_START_YEAR, current_year + 1)
         for year in years:
@@ -905,13 +1129,15 @@ class ExtractJolpiDrivers:
             extracted_years.append(year)
             logger.info("Stored %s Jolpi drivers for %s", len(drivers), year)
 
-        print(
-            f"Jolpi driver metadata complete; refreshed {len(extracted_years)} "
-            f"season(s): {extracted_years}\n"
+        logger.info(
+            "Jolpi driver metadata complete; refreshed %d season(s): %s",
+            len(extracted_years),
+            extracted_years,
         )
 
     @classmethod
     def _fetch_year(cls, year: int) -> pd.DataFrame:
+        logger.info("Fetching Jolpi drivers for %d", year)
         response = requests.get(
             JOLPI_DRIVERS_URL,
             params={"year": year},
@@ -977,7 +1203,7 @@ class ExtractJolpiDrivers:
 
 class ExtractWikipedia:
     def extract(self) -> pd.DataFrame:
-        print("\nScraping circuits from Wikipedia...")
+        logger.info("Scraping circuits from Wikipedia: %s", WIKIPEDIA_CIRCUITS_URL)
         circuits = scrape_url_table(
             urls=[WIKIPEDIA_CIRCUITS_URL],
             min_col=11,
@@ -1000,7 +1226,11 @@ class ExtractWikipedia:
             raise ValueError("Wikipedia returned no circuit rows")
 
         upload_df_to_blob(circuits, RAW_CONTAINER, WIKIPEDIA_CIRCUITS_BLOB)
-        print(f"Scraped {len(circuits)} circuit rows from Wikipedia.\n")
+        logger.info(
+            "Scraped %d circuit rows from Wikipedia -> %s",
+            len(circuits),
+            WIKIPEDIA_CIRCUITS_BLOB,
+        )
         return circuits
 
 
@@ -1029,13 +1259,18 @@ class ExtractPhoton:
         known_places = set(existing_locations["cleaned_name"].dropna())
         pending = circuits[~circuits["cleaned_place"].isin(known_places)]
 
-        print(f"\nLooking up locations for {len(pending)} new circuits...")
+        logger.info(
+            "Locations: %d circuits already have coordinates, %d to look up",
+            len(circuits) - len(pending),
+            len(pending),
+        )
         new_locations = []
         failures = {"no_coords": [], "no_elev": [], "error": []}
         for index, (_, circuit) in enumerate(pending.iterrows(), start=1):
             place = circuit["cleaned_place"]
             coordinates = CURATED_LOCATION_COORDINATES.get(place)
             if coordinates is not None:
+                logger.info("Using curated coordinates for %s", place)
                 result = {
                     "latitude": coordinates[0],
                     "longitude": coordinates[1],
@@ -1062,18 +1297,17 @@ class ExtractPhoton:
                 )
             elif result in failures:
                 failures[result].append(place)
+                logger.warning("Location lookup for %s returned %s", place, result)
             else:
                 raise ValueError(
                     f"Location lookup returned an unexpected result for {place!r}: "
                     f"{result!r}"
                 )
-            print_progress_bar(index, len(pending))
+            log_progress(index, len(pending), label="Location lookups")
 
         new_locations_df = pd.DataFrame(new_locations)
         location_frames = [
-            frame
-            for frame in (existing_locations, new_locations_df)
-            if not frame.empty
+            frame for frame in (existing_locations, new_locations_df) if not frame.empty
         ]
         locations = (
             pd.concat(location_frames, ignore_index=True)
@@ -1093,8 +1327,11 @@ class ExtractPhoton:
                     failure,
                     ", ".join(places),
                 )
-        print(
-            f"Stored {len(new_locations)} new location rows ({len(locations)} total).\n"
+        logger.info(
+            "Stored %d new location rows (%d total) -> %s",
+            len(new_locations),
+            len(locations),
+            PHOTON_LOCATIONS_BLOB,
         )
         return locations
 
@@ -1103,6 +1340,7 @@ class ExtractPhoton:
         try:
             locations = download_df_from_blob(RAW_CONTAINER, PHOTON_LOCATIONS_BLOB)
         except ResourceNotFoundError:
+            logger.info("No existing %s blob; starting fresh", PHOTON_LOCATIONS_BLOB)
             return pd.DataFrame(
                 columns=[
                     "original_name",

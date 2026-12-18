@@ -1,3 +1,6 @@
+import logging
+import time
+
 import pandas as pd
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -12,6 +15,7 @@ from f1.extract import (
 from f1.helpers.blob_io import download_df_from_blob
 from f1.helpers.constants import (
     F1SITE_MANIFEST_TABLE,
+    FASTF1_EVENT_TABLE,
     FASTF1_SESSION_TABLE,
     MAX_ROUNDS_BLOB,
     PHOTON_LOCATIONS_BLOB,
@@ -33,6 +37,9 @@ from f1.transform import (
     TransformSeason,
     TransformWeatherSummary,
 )
+from f1.load import LoadDatabase
+
+logger = logging.getLogger(__name__)
 
 pd.set_option("display.max_columns", None)
 pd.set_option("display.width", 1000)
@@ -43,86 +50,83 @@ class ETLProcessor:
         self._conn = conn
 
     def process(self) -> None:
-        print("ETL started")
-        # ExtractF1Site(self._conn).extract()
-        # circuits = ExtractWikipedia().extract()
-        # ExtractPhoton().extract(circuits)
-        # ExtractFastF1(self._conn).extract()
-        # ExtractJolpiDrivers().extract()
-        # self.print_blob_heads()
+        started = time.perf_counter()
+        logger.info("ETL started")
+        logger.info("===== Phase 1/3: extract =====")
+        phase_start = time.perf_counter()
+        ExtractF1Site(self._conn).extract()
+        circuits = ExtractWikipedia().extract()
+        ExtractPhoton().extract(circuits)
+        ExtractFastF1(self._conn).extract()
+        ExtractJolpiDrivers().extract()
+        logger.info("Extract finished in %.1fs", time.perf_counter() - phase_start)
+
+        logger.info("===== Phase 2/3: transform =====")
+        phase_start = time.perf_counter()
 
         season_df = TransformSeason(self._conn).transform()
         circuit_df = TransformCircuit().transform()
         location_df = TransformLocation().transform(circuit_df)
         constructor_df = TransformConstructor().transform()
         driver_df = TransformDriver().transform()
-        race_df = TransformRace().transform(circuit_df)
+        event_schedule_df = pd.read_sql(
+            text(f"""
+                select season_year, round_number, event_name, country, location, event_date
+                from {FASTF1_EVENT_TABLE}
+            """),
+            self._conn,
+        )
+        event_circuits_df = pd.read_sql(
+            text(f"""
+                select year as season_year, round_number, circuit_name
+                from {F1SITE_MANIFEST_TABLE}
+                where circuit_name is not null
+            """),
+            self._conn,
+        )
+        race_df = TransformRace().transform(
+            circuit_df, event_schedule_df, event_circuits_df
+        )
         race_result_df = TransformRaceResult().transform()
         practice_result_df = TransformPracticeResult().transform()
-        qual_result_df = TransformQualResult().transform()
+        qualifying_result_df = TransformQualResult().transform()
         pit_stop_df = TransformPitStops().transform()
-        weather_sum_df = TransformWeatherSummary().transform()
-        race_control_df = TransformRaceControlSummary().transform()
-        tire_perf_df = TransformDriverSessionTirePerformance().transform()
+        weather_summary_df = TransformWeatherSummary().transform()
+        race_control_summary_df = TransformRaceControlSummary().transform()
+        tire_performance_df = TransformDriverSessionTirePerformance().transform()
+        logger.info("Transform finished in %.1fs", time.perf_counter() - phase_start)
 
-        print("ETL complete")
+        logger.info("===== Phase 3/3: load =====")
+        phase_start = time.perf_counter()
 
-    def print_blob_heads(self) -> None:
-        print("\nSample rows from each successful F1 session blob:")
-        sessions = (
-            self._conn.execute(
-                text(f"""
-                select distinct on (session_type)
-                    session_type, blob_name
-                from {F1SITE_MANIFEST_TABLE}
-                where status = 'success' and blob_name is not null
-                order by session_type, year desc, round_number desc
-                """)
-            )
-            .mappings()
-            .all()
+        report = LoadDatabase(self._conn).load(
+            season=season_df,
+            locations=location_df,
+            circuits=circuit_df,
+            constructors=constructor_df,
+            drivers=driver_df,
+            races=race_df,
+            race_results=race_result_df,
+            practice_results=practice_result_df,
+            qualifying_results=qualifying_result_df,
+            pit_stops=pit_stop_df,
+            weather_summary=weather_summary_df,
+            race_control_summary=race_control_summary_df,
+            tire_performance=tire_performance_df,
         )
-        if not sessions:
-            print("No successful session blobs are available yet.")
-        for session in sessions:
-            self._print_blob_head(session["session_type"], session["blob_name"])
-
-        self._print_blob_head("max_rounds", MAX_ROUNDS_BLOB)
-        self._print_blob_head("circuits", WIKIPEDIA_CIRCUITS_BLOB)
-        self._print_blob_head("locations", PHOTON_LOCATIONS_BLOB)
-        self._print_fastf1_blob_heads()
-
-    def _print_fastf1_blob_heads(self) -> None:
-        sessions = (
-            self._conn.execute(
-                text(f"""
-                select distinct on (s.session_name)
-                    s.session_name, s.laps_blob_name, s.weather_blob_name,
-                    s.messages_blob_name
-                from {FASTF1_SESSION_TABLE} s
-                where s.status = 'success'
-                order by s.session_name, s.season_year desc,
-                    s.round_number desc, s.session_number desc
-                """)
-            )
-            .mappings()
-            .all()
+        # Commit what loaded (failed tables were rolled back to their savepoints),
+        # then raise so the run still reports failure.
+        self._conn.commit()
+        logger.info(
+            "Committed loaded tables; load finished in %.1fs",
+            time.perf_counter() - phase_start,
         )
-        for session in sessions:
-            for data_type in ("laps", "weather", "messages"):
-                blob_name = session[f"{data_type}_blob_name"]
-                if blob_name:
-                    self._print_blob_head(
-                        f"FastF1 {session['session_name']} {data_type}",
-                        blob_name,
-                    )
+        if report.problems:
+            logger.error(
+                "ETL finished with %d table problem(s) after %.1fs",
+                len(report.problems),
+                time.perf_counter() - started,
+            )
+        report.raise_if_failed()
 
-    @staticmethod
-    def _print_blob_head(label: str, blob_name: str) -> None:
-        try:
-            data = download_df_from_blob(RAW_CONTAINER, blob_name)
-        except Exception as exc:
-            print(f"\n{label}: {blob_name} could not be read ({exc})")
-            return
-        print(f"\n{label}: {blob_name}")
-        print(data.head())
+        logger.info("ETL complete in %.1fs", time.perf_counter() - started)

@@ -78,7 +78,13 @@ FASTF1_SESSION_KEYS = ["season_year", "round_number", "session_name"]
 BASIC_FLAGS = ["blue", "yellow", "double_yellow", "red"]
 SC_COLS = ["safety_car_count", "vsc_count", "safety_car_laps", "vsc_laps"]
 
-TIRE_GROUP_KEYS = [*FASTF1_SESSION_KEYS, "driver_code", "tire_compound"]
+TIRE_GROUP_KEYS = [
+    *FASTF1_SESSION_KEYS,
+    "driver_code",
+    "driver_number",
+    "driver_name",
+    "tire_compound",
+]
 TIRE_COMPOUNDS = ["SOFT", "MEDIUM", "HARD", "INTERMEDIATE", "WET"]
 COMPOUND_MAPPING_2018 = {
     "SUPERSOFT": "SOFT",

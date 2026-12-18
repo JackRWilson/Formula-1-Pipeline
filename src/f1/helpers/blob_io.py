@@ -1,5 +1,6 @@
 import hashlib
 import io
+import logging
 import os
 from collections.abc import Callable, Mapping
 from re import Pattern
@@ -14,6 +15,8 @@ from f1.helpers.constants import (
     RAW_CONTAINER,
     BlobSource,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def get_blob_container_client(container_name: str) -> ContainerClient:
@@ -42,6 +45,13 @@ def upload_df_to_blob(df: pd.DataFrame, container_name: str, blob_name: str) -> 
     parquet_bytes = buffer.getvalue()
 
     container_client.upload_blob(name=blob_name, data=parquet_bytes, overwrite=True)
+    logger.debug(
+        "Uploaded %s/%s (%d rows, %d bytes)",
+        container_name,
+        blob_name,
+        len(df),
+        len(parquet_bytes),
+    )
     return hashlib.sha256(parquet_bytes).hexdigest()
 
 
@@ -52,6 +62,9 @@ def download_df_from_blob(container_name: str, blob_name: str) -> pd.DataFrame:
     container_client = get_blob_container_client(container_name)
 
     blob_bytes = container_client.download_blob(blob_name).readall()
+    logger.debug(
+        "Downloaded %s/%s (%d bytes)", container_name, blob_name, len(blob_bytes)
+    )
     return pd.read_parquet(io.BytesIO(blob_bytes))
 
 
@@ -157,10 +170,19 @@ def concat_blob_frames(
         raise ValueError("All blobs were empty after dropping all-NA columns")
     out = pd.concat(frames, ignore_index=True)
 
-    for col in required_columns - set(out.columns):
+    missing_columns = required_columns - set(out.columns)
+    if missing_columns:
+        logger.info(
+            "Columns absent from every blob, filled with NA: %s",
+            sorted(missing_columns),
+        )
+    for col in missing_columns:
         out[col] = pd.NA
 
-    return out.drop_duplicates()
+    deduplicated = out.drop_duplicates()
+    if len(deduplicated) != len(out):
+        logger.info("Dropped %d duplicate rows", len(out) - len(deduplicated))
+    return deduplicated
 
 
 def load_blobs(
@@ -177,12 +199,21 @@ def load_blobs(
 ) -> pd.DataFrame:
     if container_client is None:
         container_client = get_blob_container_client(RAW_CONTAINER)
+    selected_folders = source.folders if folders is None else folders
     blob_index = list_blobs(container_client, source, folders, min_year=min_year)
     blob_index = filter_blob_index(blob_index, filters)
-    return concat_blob_frames(
+    logger.info(
+        "Reading %d blob(s) from %s%s",
+        len(blob_index),
+        ", ".join(selected_folders),
+        f" where {dict(filters)}" if filters else "",
+    )
+    data = concat_blob_frames(
         blob_index,
         required_columns,
         transform=transform,
         add_year=add_year,
         add_round=add_round,
     )
+    logger.info("Read %d rows x %d columns", len(data), len(data.columns))
+    return data

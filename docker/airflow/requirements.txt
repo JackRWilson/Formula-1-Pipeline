@@ -2,3 +2,4 @@ pandas
 azure-storage-blob
 pyarrow
 fastf1
+alembic

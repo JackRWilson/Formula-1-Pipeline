@@ -32,21 +32,24 @@ def create_browser() -> WebDriver:
     chrome_options.add_experimental_option("excludeSwitches", ["enable-logging"])
     chrome_options.add_argument("--headless")
     chrome_options.add_argument("--window-size=1920,1080")
+    logger.info("Starting headless Chrome")
     browser = webdriver.Chrome(options=chrome_options)
     return browser
 
 
 _progress_start_time = None
+PROGRESS_STEP_PERCENT = 10
 
 
-def print_progress_bar(
+def log_progress(
     current: int,
     total: int,
-    bar_length: int = 40,
+    label: str = "Progress",
     start_time: float = None,
 ) -> None:
     """
-    Print a progress bar with ETA that updates on the same lines
+    Log progress with an ETA at every 10% (plus the first and last item).
+    Plain log lines, unlike a \\r progress bar, read fine in files and Airflow.
     """
     global _progress_start_time
     if start_time is not None:
@@ -54,9 +57,15 @@ def print_progress_bar(
     elif _progress_start_time is None or current == 1:
         _progress_start_time = time.time()
 
+    if total <= 0:
+        return
     percent = current * 100 // total
-    filled = bar_length * current // total
-    bar = "█" * filled + "-" * (bar_length - filled)
+    previous_percent = (current - 1) * 100 // total
+    crossed_step = (
+        percent // PROGRESS_STEP_PERCENT != previous_percent // PROGRESS_STEP_PERCENT
+    )
+    if not (current == 1 or current >= total or crossed_step):
+        return
 
     eta_str = "Calculating..."
     if _progress_start_time and current > 0:
@@ -77,34 +86,75 @@ def print_progress_bar(
                     mins = int((remaining % 3600) // 60)
                     eta_str = f"{hours}h {mins}m"
 
-    print(
-        f"\r   Progress: [{bar}] {current}/{total} ({percent}%) "
-        f"ETA: {eta_str}            ",
-        end="",
-        flush=True,
+    logger.info(
+        "%s: %d/%d (%d%%), ETA %s", label, current, total, percent, eta_str
     )
 
     if current >= total:
-        print()
         _progress_start_time = None
+
+
+# Reads every table row in ONE script call. The F1 site re-renders its tables
+# after load; walking elements one by one from Python then raised
+# StaleElementReferenceException on some pages on every attempt.
+_TABLE_ROWS_JS = """
+const rows = [];
+for (const table of document.querySelectorAll('table')) {
+  const trs = table.querySelectorAll('tr');
+  for (let i = 1; i < trs.length; i++) {  // skip each table's header row
+    const tds = Array.from(trs[i].querySelectorAll('td'));
+    let code = null;
+    for (const td of tds) {
+      for (const span of td.querySelectorAll('span')) {
+        const text = (span.textContent || '').trim();
+        if (span.classList.contains('md:hidden') && text) { code = text; break; }
+      }
+      if (code) break;
+    }
+    rows.push({cells: tds.map(td => td.innerText), code: code});
+  }
+}
+return rows;
+"""
+
+
+def _clean_text(value: str | None) -> str:
+    """Match Selenium's .text: no-break spaces become spaces, runs collapse."""
+    lines = (value or "").replace(" ", " ").splitlines()
+    return "\n".join(" ".join(line.split()) for line in lines if line.strip())
+
+
+def read_table_rows(browser: WebDriver, wait_seconds: float = 5.0) -> list[dict]:
+    """
+    Snapshot every table row (header rows skipped) on the current page as
+    {"cells": [cell texts], "code": driver code from the 'md:hidden' span or None}.
+    Waits up to wait_seconds for rows to render; an empty list means none did.
+    """
+    try:
+        WebDriverWait(browser, wait_seconds).until(
+            lambda driver: driver.execute_script(
+                "return document.querySelectorAll('table tr td').length > 0"
+            )
+        )
+    except TimeoutException:
+        return []
+    rows = browser.execute_script(_TABLE_ROWS_JS) or []
+    return [
+        {"cells": [_clean_text(cell) for cell in row["cells"]], "code": row["code"]}
+        for row in rows
+    ]
 
 
 def _extract_matching_rows(browser: WebDriver, min_col: int, max_col: int) -> list:
     """
     Return the cell texts of every table row on the current page whose
-    <td> count falls within [min_col, max_col]. Each table's header row
-    (the first <tr>) is skipped.
+    <td> count falls within [min_col, max_col].
     """
-    matching_rows = []
-    for table in browser.find_elements(By.TAG_NAME, "table"):
-        for row in table.find_elements(By.TAG_NAME, "tr")[1:]:
-            cells = row.find_elements(By.TAG_NAME, "td")
-            if not (min_col <= len(cells) <= max_col):
-                continue
-
-            cell_texts = [cell.text.strip() for cell in cells]
-            matching_rows.append(cell_texts)
-    return matching_rows
+    return [
+        row["cells"]
+        for row in read_table_rows(browser)
+        if min_col <= len(row["cells"]) <= max_col
+    ]
 
 
 MAX_ATTEMPTS = 3  # Max attempts to scrape url
@@ -144,7 +194,7 @@ def scrape_url_table(
         An existing Selenium browser to reuse. If None, one is created
         and closed by this function.
     show_progress : bool, optional
-        Whether to print a progress bar. Default: True.
+        Whether to log progress at every 10%. Default: True.
     raise_on_error : bool, optional
         Re-raise scraping errors after the final attempt instead of logging
         and skipping the URL. Default: False.
@@ -179,8 +229,9 @@ def scrape_url_table(
         browser = create_browser()
 
     total_urls = len(urls)
-    if show_progress:
-        print(f"\n   Scraping {total_urls} URLs...")
+    logger.info("Scraping %d URLs (columns %d-%d)", total_urls, min_col, max_col)
+    scraped_rows = 0
+    failed_urls = 0
 
     try:
         # Visit each URL
@@ -217,12 +268,22 @@ def scrape_url_table(
                     # Commit only after the whole page succeeded
                     for name, values in buffer.items():
                         col_data[name]["values"].extend(values)
+                    scraped_rows += len(rows)
+                    if not rows:
+                        logger.info("No matching table rows on %s", url)
                     break
 
                 except Exception as error:
                     if attempt == MAX_ATTEMPTS:
                         if raise_on_error:
+                            logger.error(
+                                "Failed to scrape %s after %d attempts: %s",
+                                url,
+                                MAX_ATTEMPTS,
+                                error,
+                            )
                             raise
+                        failed_urls += 1
                         logger.warning(
                             "Failed to scrape %s after %d attempts (%s)",
                             url,
@@ -230,16 +291,30 @@ def scrape_url_table(
                             type(error).__name__,
                         )
                     else:
-                        time.sleep(retry_delay)
+                        # Back off a little more each time so a slow re-render can finish.
+                        delay = retry_delay * attempt
+                        logger.warning(
+                            "Attempt %d/%d for %s failed (%s); retrying in %ss",
+                            attempt,
+                            MAX_ATTEMPTS,
+                            url,
+                            type(error).__name__,
+                            delay,
+                        )
+                        time.sleep(delay)
 
             if show_progress:
-                print_progress_bar(i, total_urls)
+                log_progress(i, total_urls, label="Scraping pages")
     finally:
         if owns_browser:
             browser.quit()
 
-    if show_progress:
-        print()
+    logger.info(
+        "Finished scraping %d URLs: %d rows, %d failed URL(s)",
+        total_urls,
+        scraped_rows,
+        failed_urls,
+    )
 
     # Assemble DataFrame
     return pd.DataFrame({name: info["values"] for name, info in col_data.items()})
@@ -275,7 +350,7 @@ def get_date(browser: WebDriver) -> str | None:
     try:
         return _wait_for_text(browser, DATE_XPATH)
     except TimeoutException:
-        print("Failed to extract date: element not found or empty")
+        logger.warning("Failed to extract date: element not found or empty")
         return None
 
 
@@ -289,7 +364,7 @@ def get_track(browser: WebDriver) -> tuple[str | None, str | None]:
     try:
         text = _wait_for_text(browser, TRACK_XPATH)
     except TimeoutException:
-        print("Failed to extract track: element not found or empty")
+        logger.warning("Failed to extract track: element not found or empty")
         return None, None
 
     circuit, separator, city = text.rpartition(", ")

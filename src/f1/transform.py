@@ -48,6 +48,7 @@ from f1.helpers.constants import (
 )
 from f1.helpers.constructor_mapping import constructor_mapping
 from f1.helpers.lap_times import parse_lap_strings
+from f1.helpers.logging_setup import log_step
 from f1.helpers.text import normalize_text, normalized_key
 from f1.helpers.utils import clean_circuit_name
 
@@ -68,7 +69,7 @@ _SESSION_TYPE_ALIASES = {
     "practice_2": "practice_2",
     "fp3": "practice_3",
     "practice_3": "practice_3",
-    "practice_0": "practice_3",
+    "practice_0": "practice_1",  # Imola 2020 had one session; FastF1 calls it FP1
     "qualifying": "qualifying",
     "sprint_qualifying": "sprint_qualifying",
     "sprint_shootout": "sprint_qualifying",
@@ -98,6 +99,7 @@ class TransformSeason:
     def __init__(self, conn: Connection) -> None:
         self._conn = conn
 
+    @log_step()
     def transform(self) -> pd.DataFrame:
         data = get_blob(MAX_ROUNDS_BLOB)
         require_columns(data, {"year", "max_rounds"}, MAX_ROUNDS_BLOB)
@@ -132,12 +134,21 @@ class TransformSeason:
             & season_data["completed_rounds"].eq(season_data["max_rounds"])
             & season_data["last_completed_round"].eq(season_data["max_rounds"])
         )
+        for row in season_data.itertuples(index=False):
+            logger.info(
+                "Season %s: %s/%s race results scraped -> %s",
+                row.year,
+                0 if pd.isna(row.completed_rounds) else int(row.completed_rounds),
+                row.max_rounds,
+                "complete" if row.is_complete else "in progress",
+            )
         return season_data[["year", "is_complete"]].rename(
             columns={"year": "season_year"}
         )
 
 
 class TransformLocation:
+    @log_step()
     def transform(self, circuits: pd.DataFrame = None) -> pd.DataFrame:
         data = get_blob(PHOTON_LOCATIONS_BLOB)
         require_columns(
@@ -162,14 +173,27 @@ class TransformLocation:
                 for key in circuits["location_source_name"].map(normalized_key)
                 if key is not None
             }
+            before = len(data)
             data = data[data["_venue_key"].isin(used_venues)]
+            logger.info(
+                "Kept %d of %d Photon locations used by circuits", len(data), before
+            )
 
         data["city"] = data["city"].map(normalize_text)
         data["country"] = data["country"].map(normalize_text)
         data["latitude"] = pd.to_numeric(data["latitude"], errors="raise")
         data["longitude"] = pd.to_numeric(data["longitude"], errors="raise")
         data["elevation_m"] = pd.to_numeric(data["elevation"], errors="coerce")
+        before = len(data)
         data = data.dropna(subset=["city", "country", "latitude", "longitude"])
+        if len(data) != before:
+            logger.warning(
+                "Dropped %d locations missing city, country or coordinates",
+                before - len(data),
+            )
+        missing_elevation = int(data["elevation_m"].isna().sum())
+        if missing_elevation:
+            logger.info("%d locations have no elevation", missing_elevation)
 
         if not data["latitude"].between(-90, 90).all():
             raise ValueError("Location latitude must be between -90 and 90")
@@ -200,6 +224,7 @@ class TransformLocation:
 
 
 class TransformCircuit:
+    @log_step()
     def transform(self) -> pd.DataFrame:
         data = get_blob(WIKIPEDIA_CIRCUITS_BLOB)
         required_columns = {
@@ -222,6 +247,12 @@ class TransformCircuit:
             required_columns | {"location_source_name"},
             str(CURATED_CIRCUITS_PATH),
         )
+        logger.info(
+            "Circuit sources: %d Wikipedia rows + %d curated rows from %s",
+            len(data),
+            len(curated),
+            CURATED_CIRCUITS_PATH.name,
+        )
         data = pd.concat([data, curated], ignore_index=True, sort=False)
 
         data["_source_name"] = data["name"].map(
@@ -238,7 +269,14 @@ class TransformCircuit:
         data["location_source_name"] = data["location_source_name"].where(
             data["location_source_name"].notna(), data["_source_name"]
         )
+        before = len(data)
         data = data[data["seasons"].map(self._has_recent_season)].copy()
+        logger.info(
+            "Kept %d of %d circuits used in %d or later",
+            len(data),
+            before,
+            DATA_START_YEAR,
+        )
         turns = pd.to_numeric(data["turns"], errors="coerce")
         invalid_turns = data["turns"].notna() & turns.isna()
         if invalid_turns.any():
@@ -307,6 +345,7 @@ class TransformCircuit:
 
 
 class TransformConstructor:
+    @log_step()
     def transform(self) -> pd.DataFrame:
         teams = self._extract_teams()
         team_aliases = {
@@ -315,6 +354,11 @@ class TransformConstructor:
         }
         teams["constructor_name"] = teams["constructor_name"].map(
             lambda name: team_aliases.get(name.casefold(), name)
+        )
+        logger.info(
+            "%d raw team names collapse to %d constructors after aliasing",
+            len(teams),
+            teams["constructor_name"].nunique(),
         )
         return (
             teams.drop_duplicates(subset=["constructor_name"])
@@ -350,6 +394,7 @@ class TransformDriver:
             "date_of_birth",
         ]
 
+    @log_step()
     def transform(self) -> pd.DataFrame:
         jolpi_drivers = self._extract_jolpi_drivers()
         session_pairs = self._extract_session_pairs()
@@ -358,14 +403,39 @@ class TransformDriver:
         self._check_session_name_conflicts(session_pairs)
         drivers = self._latest_jolpi_drivers(jolpi_drivers)
 
+        logger.info(
+            "Drivers: %d Jolpi drivers, %d distinct session name/code pairs",
+            len(drivers),
+            len(session_pairs),
+        )
+
         sessions = self._match_by_name(drivers, session_pairs)
+        by_name = int(sessions["source_driver_id"].notna().sum())
+        logger.info("Matched %d session drivers to Jolpi by name", by_name)
         sessions = self._match_by_code(drivers, sessions)
+        logger.info(
+            "Matched %d more session drivers to Jolpi by code",
+            int(sessions["source_driver_id"].notna().sum()) - by_name,
+        )
 
         drivers = self._attach_session_codes(drivers, sessions)
         self._check_code_conflicts(drivers)
 
         session_only = self._session_only_drivers(sessions)
-        return self._combine(drivers, session_only)
+        if not session_only.empty:
+            logger.info(
+                "%d session-only drivers (not in Jolpi, e.g. FP1 rookies): %s",
+                len(session_only),
+                (session_only["first_name"] + " " + session_only["last_name"]).tolist(),
+            )
+        combined = self._combine(drivers, session_only)
+        shared = combined[combined["driver_code"].duplicated(keep=False)]
+        if not shared.empty:
+            logger.info(
+                "Driver codes shared by several drivers (resolved by name at load): %s",
+                shared.groupby("driver_code")["last_name"].apply(list).to_dict(),
+            )
+        return combined
 
     @staticmethod
     def _name_key(series: pd.Series) -> pd.Series:
@@ -406,6 +476,7 @@ class TransformDriver:
         codes_per_name = pairs.groupby("_name_key")["driver_code"].nunique()
         conflicts = codes_per_name[codes_per_name > 1].index.tolist()
         if conflicts:
+            logger.error("Driver names with several codes: %s", conflicts)
             raise ValueError(f"Driver names with several codes: {conflicts}")
 
     def _latest_jolpi_drivers(self, jolpi_drivers: pd.DataFrame) -> pd.DataFrame:
@@ -508,12 +579,144 @@ class TransformDriver:
 
 
 class TransformRace:
-    def transform(self, circuit_df: pd.DataFrame) -> pd.DataFrame:
+    @log_step()
+    def transform(
+        self,
+        circuit_df: pd.DataFrame,
+        event_schedule: pd.DataFrame | None = None,
+        event_circuits: pd.DataFrame | None = None,
+    ) -> pd.DataFrame:
         races_df = self._extract_races()
         races_df = self._group_race_date(races_df)
         races_df = self._clean_date(races_df)
+        if event_schedule is not None:
+            races_df = self._append_scheduled_races(
+                races_df, event_schedule, event_circuits
+            )
         races_df = self._standardize_circuit_names(races_df, circuit_df)
         return races_df
+
+    @staticmethod
+    def _append_scheduled_races(
+        races_df: pd.DataFrame,
+        event_schedule: pd.DataFrame,
+        event_circuits: pd.DataFrame | None,
+    ) -> pd.DataFrame:
+        schedule_columns = {
+            "season_year",
+            "round_number",
+            "event_name",
+            "country",
+            "location",
+            "event_date",
+        }
+        missing = schedule_columns.difference(event_schedule.columns)
+        if missing:
+            raise ValueError(
+                f"FastF1 event schedule is missing columns: {sorted(missing)}"
+            )
+        key_columns = ["season_year", "round_number", "event_name"]
+        if event_schedule[key_columns].isna().any().any():
+            raise ValueError("FastF1 event schedule has null race identity values")
+        if event_schedule.duplicated(["season_year", "round_number"]).any():
+            raise ValueError("FastF1 event schedule has duplicate season/round keys")
+        if event_schedule.empty:
+            return races_df
+
+        existing_keys = pd.MultiIndex.from_frame(
+            races_df[["season_year", "round"]].drop_duplicates()
+        )
+        schedule_keys = pd.MultiIndex.from_frame(
+            event_schedule[["season_year", "round_number"]]
+        )
+        scheduled = event_schedule.loc[~schedule_keys.isin(existing_keys)].copy()
+        if scheduled.empty:
+            return races_df
+
+        if event_circuits is None:
+            raise ValueError(
+                "F1-site circuit names are required for scheduled race rows"
+            )
+        circuit_columns = {"season_year", "round_number", "circuit_name"}
+        missing_circuit_columns = circuit_columns.difference(event_circuits.columns)
+        if missing_circuit_columns:
+            raise ValueError(
+                "F1-site circuit metadata is missing columns: "
+                f"{sorted(missing_circuit_columns)}"
+            )
+
+        event_circuits = event_circuits.dropna(
+            subset=["season_year", "round_number", "circuit_name"]
+        ).copy()
+        event_circuits["circuit_name"] = (
+            event_circuits["circuit_name"].astype(str).str.strip()
+        )
+        event_circuits = event_circuits[event_circuits["circuit_name"].ne("")]
+        conflicts = event_circuits.groupby(
+            ["season_year", "round_number"]
+        )["circuit_name"].nunique()
+        conflicts = conflicts[conflicts > 1]
+        if not conflicts.empty:
+            raise ValueError(
+                "F1-site pages disagree on scheduled event circuit names: "
+                f"{conflicts.index.tolist()[:10]}"
+            )
+        event_circuits = event_circuits.drop_duplicates(
+            ["season_year", "round_number"]
+        )
+        scheduled = scheduled.merge(
+            event_circuits,
+            on=["season_year", "round_number"],
+            how="left",
+            validate="one_to_one",
+        )
+        # Races the F1 site hasn't published yet (e.g. mid-weekend) are skipped;
+        # the next run adds them. Their FastF1 rows are skipped at load time too.
+        missing_circuits = scheduled["circuit_name"].isna()
+        if missing_circuits.any():
+            missing_events = scheduled.loc[
+                missing_circuits, ["season_year", "round_number", "event_name"]
+            ].to_dict("records")
+            logger.warning(
+                "Skipping scheduled races the F1 site has no circuit name for yet: %s",
+                missing_events,
+            )
+            scheduled = scheduled.loc[~missing_circuits]
+            if scheduled.empty:
+                return races_df
+
+        scheduled_races = pd.DataFrame(
+            {
+                "race_id": (
+                    scheduled["event_name"].astype(str).str.strip()
+                    + "_"
+                    + scheduled["season_year"].astype(str)
+                ),
+                "season_year": scheduled["season_year"],
+                "round": scheduled["round_number"],
+                "circuit_name": scheduled["circuit_name"],
+                "city": scheduled["location"],
+                "country": scheduled["country"],
+                "race_name": scheduled["event_name"],
+                "race_date": scheduled["event_date"],
+                "source_url": None,
+            }
+        )
+        duplicate_ids = scheduled_races.loc[
+            scheduled_races["race_id"].duplicated(keep=False), "race_id"
+        ].unique()
+        existing_ids = scheduled_races.loc[
+            scheduled_races["race_id"].isin(races_df["race_id"]), "race_id"
+        ].unique()
+        if len(duplicate_ids) or len(existing_ids):
+            conflicts = sorted(set(duplicate_ids) | set(existing_ids))
+            raise ValueError(f"Scheduled race IDs conflict with race rows: {conflicts}")
+        logger.info(
+            "Added %d scheduled races without results yet: %s",
+            len(scheduled_races),
+            scheduled_races["race_id"].tolist(),
+        )
+        return pd.concat([races_df, scheduled_races], ignore_index=True, sort=False)
 
     def _extract_races(self) -> pd.DataFrame:
         return load_blobs(
@@ -549,6 +752,15 @@ class TransformRace:
         races_df["date"] = pd.to_datetime(
             races_df["date"], format="mixed", errors="coerce"
         )
+        missing_dates = int(races_df["date"].isna().sum())
+        if missing_dates:
+            logger.warning("%d races have no parseable date", missing_dates)
+        logger.info(
+            "%d races with results across seasons %s-%s",
+            len(races_df),
+            races_df["year"].min(),
+            races_df["year"].max(),
+        )
         return (
             races_df.rename(
                 columns={
@@ -571,6 +783,11 @@ class TransformRace:
             .map(circuit_name_map)
             .fillna(races_df["circuit_name"])
         )
+        logger.info(
+            "Standardized %d race circuit names to %d circuits",
+            len(circuit_name_map),
+            len(set(circuit_name_map.values())),
+        )
         return races_df
 
     def _build_circuit_name_map(
@@ -585,6 +802,11 @@ class TransformRace:
         # Exact match on normalized key
         self._match_circuit_names_by_exact_key(
             raw_names, circuit_df_keyed, circuit_name_map, claimed_circuit_keys
+        )
+        logger.info(
+            "Circuit names: %d of %d matched exactly",
+            len(circuit_name_map),
+            len(raw_names),
         )
 
         # Fuzzy match, leftovers only
@@ -717,13 +939,17 @@ class TransformRace:
         tokens = [t for t in text.split() if t not in CIRCUIT_GENERIC_WORDS]
         return " ".join(tokens)
 
-    def _normalize_city(self, city) -> str:
+    @staticmethod
+    def _normalize_city(city) -> str:
         if pd.isna(city):
             return ""
-        return self._strip_accents(str(city)).lower().strip()
+        return " ".join(
+            TransformRace._strip_accents(str(city)).casefold().split()
+        )
 
 
 class TransformRaceResult:
+    @log_step()
     def transform(self) -> pd.DataFrame:
         results_df = self._extract_race_results()
         grid_df = self._extract_starting_grid()
@@ -735,6 +961,25 @@ class TransformRaceResult:
         fastest_df = self._extract_fastest_laps(results_df)
         results_df = self._join_fastest_laps(results_df, fastest_df)
 
+        # Scraped columns arrive as strings; blanks ("") must become NULL, not text.
+        for col in ("points", "laps_completed", "starting_position"):
+            results_df[col] = pd.to_numeric(
+                results_df[col].replace("", np.nan), errors="raise"
+            )
+        for col in ("laps_completed", "starting_position"):
+            results_df[col] = results_df[col].astype("Int64")
+
+        logger.info(
+            "Race results by session: %s",
+            results_df["session_type"].value_counts().to_dict(),
+        )
+        logger.info(
+            "Race results by status: %s",
+            results_df["result_status"].value_counts().to_dict(),
+        )
+        no_grid = int(results_df["starting_position"].isna().sum())
+        if no_grid:
+            logger.info("%d results have no starting position (pit lane/DNS)", no_grid)
         return results_df
 
     def _extract_race_results(self) -> pd.DataFrame:
@@ -1007,6 +1252,7 @@ class TransformRaceResult:
 
 
 class TransformPracticeResult:
+    @log_step()
     def transform(self) -> pd.DataFrame:
         practice_df = self._extract_practice_results()
         practice_df = self._best_practice_laps(practice_df)
@@ -1053,6 +1299,13 @@ class TransformPracticeResult:
             raise ValueError(f"Sessions without exactly one base time:\n{bad}")
 
         df["session_type"] = _normalize_session_types(df["session_type"])
+        no_time = int(df["lap_seconds"].isna().sum())
+        if no_time:
+            logger.info("%d practice entries have no lap time", no_time)
+        logger.info(
+            "Practice results by session: %s",
+            df["session_type"].value_counts().to_dict(),
+        )
         df = df.rename(columns={"lap_seconds": "best_lap_seconds"})
         return df.drop(columns=["lap_time", "round"])
 
@@ -1074,6 +1327,7 @@ class TransformPracticeResult:
 
 
 class TransformQualResult:
+    @log_step()
     def transform(self) -> pd.DataFrame:
         qual_df = self._extract_qual_results()
         qual_df = self._convert_time_to_seconds(qual_df)
@@ -1118,6 +1372,21 @@ class TransformQualResult:
             parsed = parse_lap_strings(df[col].replace("", np.nan))
             df[col] = parsed["seconds"].round(3)
 
+        # NC / DQ / RT (not classified, disqualified, retired) have no position;
+        # keep the code in qualifying_status, like race_result.result_status.
+        raw = df["qualifying_position"].astype("string").str.strip().str.upper()
+        position = pd.to_numeric(raw, errors="coerce")
+        status = raw.where(position.isna())
+        status = status.mask(position.notna(), "CLAS")
+        df["qualifying_position"] = position.astype("Int64")
+        df["qualifying_status"] = status
+        logger.info(
+            "Qualifying results by status: %s",
+            df["qualifying_status"].value_counts(dropna=False).to_dict(),
+        )
+        df["qualifying_laps"] = pd.to_numeric(
+            df["qualifying_laps"].replace("", np.nan), errors="raise"
+        ).astype("Int64")
         return df
 
     def _normalize_team_names(self, qual_df: pd.DataFrame) -> pd.DataFrame:
@@ -1132,6 +1401,7 @@ class TransformQualResult:
 
 
 class TransformPitStops:
+    @log_step()
     def transform(self) -> pd.DataFrame:
         pits_df = self._extract_pits()
         pits_df = self._normalize_team_names(pits_df)
@@ -1155,9 +1425,28 @@ class TransformPitStops:
         df = df.rename(
             columns={
                 "team_name": "constructor_name",
-                "pit_time": "pit_duration_seconds",
+                "pits_time": "pit_duration_seconds",
             }
         )
+        # Red-flag stops are reported as "M:SS.mmm" (e.g. "24:16.349").
+        durations = df["pit_duration_seconds"].replace("", np.nan)
+        parsed = parse_lap_strings(durations)["seconds"].round(3)
+        unparsed = durations.notna() & parsed.isna()
+        if unparsed.any():
+            raise ValueError(
+                "Unrecognized pit durations: "
+                f"{durations[unparsed].unique().tolist()[:10]}"
+            )
+        long_stops = int((parsed >= 60).sum())
+        if long_stops:
+            logger.info(
+                "%d pit stops are 60s or longer (red-flag stoppages)", long_stops
+            )
+        df["pit_duration_seconds"] = parsed
+        for col in ("stop_number", "stop_lap"):
+            df[col] = pd.to_numeric(
+                df[col].replace("", np.nan), errors="raise"
+            ).astype("Int64")
         return df
 
     def _normalize_team_names(self, pits_df: pd.DataFrame) -> pd.DataFrame:
@@ -1172,6 +1461,7 @@ class TransformPitStops:
 
 
 class TransformWeatherSummary:
+    @log_step()
     def transform(self) -> pd.DataFrame:
         return self._extract_weather()
 
@@ -1204,13 +1494,53 @@ class TransformWeatherSummary:
             },
         ).drop(columns=["Time", "race_id", "event_name"], errors="ignore")
         df["session_type"] = _normalize_session_types(df["session_type"])
-        return df
+        weather_columns = [
+            "air_temp",
+            "humidity",
+            "pressure",
+            "track_temp",
+            "wind_speed",
+        ]
+        for column in weather_columns:
+            df[column] = pd.to_numeric(df[column], errors="coerce")
+        rainfall = df["rainfall"]
+        if not pd.api.types.is_bool_dtype(rainfall.dtype):
+            rainfall = (
+                rainfall.astype("string")
+                .str.strip()
+                .str.casefold()
+                .map({"true": True, "false": False, "1": True, "0": False})
+            )
+        invalid_rainfall = df["rainfall"].notna() & rainfall.isna()
+        if invalid_rainfall.any():
+            invalid_values = df.loc[invalid_rainfall, "rainfall"].unique().tolist()
+            raise ValueError(f"Unrecognized rainfall values: {invalid_values}")
+        df["rainfall"] = rainfall.fillna(False).astype(bool)
+        logger.info(
+            "Summarizing %d weather samples (%d with rain)",
+            len(df),
+            int(df["rainfall"].sum()),
+        )
+        return df.groupby(["season_year", "round", "session_type"], as_index=False).agg(
+            air_temp=("air_temp", "mean"),
+            humidity=("humidity", "mean"),
+            pressure=("pressure", "mean"),
+            rainfall=("rainfall", "any"),
+            track_temp=("track_temp", "mean"),
+            wind_speed=("wind_speed", "mean"),
+        )
 
 
 class TransformRaceControlSummary:
+    @log_step()
     def transform(self) -> pd.DataFrame:
         df = self._extract_messages()
         df = df.assign(flag_norm=self._normalize_flags(df["Flag"]))
+        logger.info(
+            "Race control: %d messages, flags %s",
+            len(df),
+            df["flag_norm"].value_counts().to_dict(),
+        )
 
         flag_count_df = self._count_flags(df)
         race_end_lap = self._find_end_lap(df)
@@ -1322,11 +1652,36 @@ class TransformRaceControlSummary:
 
 
 class TransformDriverSessionTirePerformance:
+    @log_step()
     def transform(self) -> pd.DataFrame:
         df = self._extract_laps()
+        total_laps = len(df)
         df = self._filter_clean_laps(df)
+        logger.info(
+            "Tire laps: kept %d of %d clean laps (green flag, no pit in/out, accurate)",
+            len(df),
+            total_laps,
+        )
+        unnamed = int(df["driver_name"].isna().sum())
+        if unnamed:
+            logger.warning(
+                "%d tire laps have no driver name (FastF1 'None None'); "
+                "load matches them by car number",
+                unnamed,
+            )
+        before = len(df)
         df = self._normalize_compounds(df)
+        if len(df) != before:
+            logger.info(
+                "Dropped %d laps on unknown/test compounds", before - len(df)
+            )
+        before = len(df)
         df = self._drop_slow_outliers(df)
+        logger.info(
+            "Dropped %d slow outlier laps (above the %.0fth percentile)",
+            before - len(df),
+            LAP_TIME_QUANTILE_CUTOFF * 100,
+        )
 
         tire_performance_df = self._agg_tire_stats(df)
         return tire_performance_df
@@ -1336,6 +1691,8 @@ class TransformDriverSessionTirePerformance:
             FASTF1_SOURCE,
             {
                 "Driver",
+                "DriverNumber",
+                "DriverName",
                 "LapTime",
                 "LapNumber",
                 "Compound",
@@ -1349,6 +1706,12 @@ class TransformDriverSessionTirePerformance:
             },
             filters={"kind": "laps"},
         )
+        missing_identity = df[["DriverNumber", "DriverName"]].isna().any(axis=1)
+        if missing_identity.any():
+            raise ValueError(
+                "FastF1 lap blobs are missing driver identity data; re-extract "
+                "the affected sessions"
+            )
         df["session_name"] = _normalize_session_types(df["session_name"])
         return df
 
@@ -1357,6 +1720,14 @@ class TransformDriverSessionTirePerformance:
         df = df.assign(
             lap_time_seconds=pd.to_timedelta(df["LapTime"]).dt.total_seconds(),
             driver_code=df["Driver"],
+            driver_number=df["DriverNumber"].astype(str),
+            # FastF1 sometimes builds FullName from missing parts ("None None").
+            driver_name=df["DriverName"].mask(
+                df["DriverName"]
+                .astype("string")
+                .str.fullmatch(r"\s*((none|nan)\s*)*", case=False)
+                .fillna(True)
+            ),
         )
         clean_lap_mask = (
             (df["TrackStatus"] == "1")  # No flags
@@ -1383,7 +1754,8 @@ class TransformDriverSessionTirePerformance:
         return df.loc[df["lap_time_seconds"] <= cutoff]
 
     def _agg_tire_stats(self, df: pd.DataFrame) -> pd.DataFrame:
-        grouped = df.groupby(TIRE_GROUP_KEYS)
+        # dropna=False keeps laps whose driver_name is missing; load resolves them.
+        grouped = df.groupby(TIRE_GROUP_KEYS, dropna=False)
 
         stats = grouped.agg(
             lap_count=("lap_time_seconds", "size"),
