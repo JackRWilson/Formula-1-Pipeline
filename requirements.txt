@@ -4,6 +4,7 @@ matplotlib
 seaborn
 scikit-learn
 sqlalchemy
+alembic
 psycopg[binary]
 python-dotenv
 requests
