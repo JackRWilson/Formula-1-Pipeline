@@ -1,0 +1,132 @@
+import logging
+import time
+
+import pandas as pd
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
+
+from f1.extract import (
+    ExtractF1Site,
+    ExtractFastF1,
+    ExtractJolpiDrivers,
+    ExtractPhoton,
+    ExtractWikipedia,
+)
+from f1.helpers.blob_io import download_df_from_blob
+from f1.helpers.constants import (
+    F1SITE_MANIFEST_TABLE,
+    FASTF1_EVENT_TABLE,
+    FASTF1_SESSION_TABLE,
+    MAX_ROUNDS_BLOB,
+    PHOTON_LOCATIONS_BLOB,
+    RAW_CONTAINER,
+    WIKIPEDIA_CIRCUITS_BLOB,
+)
+from f1.transform import (
+    TransformCircuit,
+    TransformConstructor,
+    TransformDriver,
+    TransformDriverSessionTirePerformance,
+    TransformLocation,
+    TransformPitStops,
+    TransformPracticeResult,
+    TransformQualResult,
+    TransformRace,
+    TransformRaceControlSummary,
+    TransformRaceResult,
+    TransformSeason,
+    TransformWeatherSummary,
+)
+from f1.load import LoadDatabase
+
+logger = logging.getLogger(__name__)
+
+pd.set_option("display.max_columns", None)
+pd.set_option("display.width", 1000)
+
+
+class ETLProcessor:
+    def __init__(self, conn: Connection) -> None:
+        self._conn = conn
+
+    def process(self) -> None:
+        started = time.perf_counter()
+        logger.info("ETL started")
+        logger.info("===== Phase 1/3: extract =====")
+        phase_start = time.perf_counter()
+        ExtractF1Site(self._conn).extract()
+        circuits = ExtractWikipedia().extract()
+        ExtractPhoton().extract(circuits)
+        ExtractFastF1(self._conn).extract()
+        ExtractJolpiDrivers().extract()
+        logger.info("Extract finished in %.1fs", time.perf_counter() - phase_start)
+
+        logger.info("===== Phase 2/3: transform =====")
+        phase_start = time.perf_counter()
+
+        season_df = TransformSeason(self._conn).transform()
+        circuit_df = TransformCircuit().transform()
+        location_df = TransformLocation().transform(circuit_df)
+        constructor_df = TransformConstructor().transform()
+        driver_df = TransformDriver().transform()
+        event_schedule_df = pd.read_sql(
+            text(f"""
+                select season_year, round_number, event_name, country, location, event_date
+                from {FASTF1_EVENT_TABLE}
+            """),
+            self._conn,
+        )
+        event_circuits_df = pd.read_sql(
+            text(f"""
+                select year as season_year, round_number, circuit_name
+                from {F1SITE_MANIFEST_TABLE}
+                where circuit_name is not null
+            """),
+            self._conn,
+        )
+        race_df = TransformRace().transform(
+            circuit_df, event_schedule_df, event_circuits_df
+        )
+        race_result_df = TransformRaceResult().transform()
+        practice_result_df = TransformPracticeResult().transform()
+        qualifying_result_df = TransformQualResult().transform()
+        pit_stop_df = TransformPitStops().transform()
+        weather_summary_df = TransformWeatherSummary().transform()
+        race_control_summary_df = TransformRaceControlSummary().transform()
+        tire_performance_df = TransformDriverSessionTirePerformance().transform()
+        logger.info("Transform finished in %.1fs", time.perf_counter() - phase_start)
+
+        logger.info("===== Phase 3/3: load =====")
+        phase_start = time.perf_counter()
+
+        report = LoadDatabase(self._conn).load(
+            season=season_df,
+            locations=location_df,
+            circuits=circuit_df,
+            constructors=constructor_df,
+            drivers=driver_df,
+            races=race_df,
+            race_results=race_result_df,
+            practice_results=practice_result_df,
+            qualifying_results=qualifying_result_df,
+            pit_stops=pit_stop_df,
+            weather_summary=weather_summary_df,
+            race_control_summary=race_control_summary_df,
+            tire_performance=tire_performance_df,
+        )
+        # Commit what loaded (failed tables were rolled back to their savepoints),
+        # then raise so the run still reports failure.
+        self._conn.commit()
+        logger.info(
+            "Committed loaded tables; load finished in %.1fs",
+            time.perf_counter() - phase_start,
+        )
+        if report.problems:
+            logger.error(
+                "ETL finished with %d table problem(s) after %.1fs",
+                len(report.problems),
+                time.perf_counter() - started,
+            )
+        report.raise_if_failed()
+
+        logger.info("ETL complete in %.1fs", time.perf_counter() - started)

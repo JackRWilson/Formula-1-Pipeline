@@ -5,6 +5,8 @@ __pycache__/
 # Local secrets
 .env
 /docs/dev/
+/src/f1.egg-info
+.vscode/
 
 # Logs and run state
 docs/logs.txt
@@ -17,6 +19,10 @@ src/f1/pipeline/.last_run.json
 cache/
 fastf1/
 catboost_info/
+data/*
+!data/.gitkeep
+!data/reference/
+!data/reference/curated_circuits.csv
 
 # Generated datasets and model outputs
 /data/raw_backup
@@ -24,3 +30,7 @@ notebooks/testing.ipynb
 src/f1/predictions/model_pre_qual.cbm
 src/f1/predictions/model_pre_race.cbm
 artifacts/
+
+
+# Pipeline run logs
+logs/
