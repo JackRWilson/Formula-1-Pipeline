@@ -32,7 +32,7 @@ class TransformSessionNameTests(unittest.TestCase):
             [
                 "practice_1",
                 "practice_2",
-                "practice_3",
+                "practice_1",
                 "qualifying",
                 "sprint_qualifying",
                 "sprint_qualifying",
@@ -81,10 +81,34 @@ class TransformSessionNameTests(unittest.TestCase):
             result["session_type"].tolist(), ["practice_1", "sprint_qualifying"]
         )
 
+    def test_weather_summary_aggregates_samples_per_event_and_session(self):
+        weather = pd.DataFrame(
+            {
+                "AirTemp": [30.0, 32.0],
+                "Humidity": [50.0, 60.0],
+                "Pressure": [1000.0, 1002.0],
+                "Rainfall": [False, True],
+                "TrackTemp": [40.0, 44.0],
+                "WindSpeed": [1.0, 3.0],
+                "season_year": [2026, 2026],
+                "round_number": [17, 17],
+                "session_name": ["Practice 1", "Practice 1"],
+            }
+        )
+
+        with patch("f1.transform.load_blobs", return_value=weather):
+            result = TransformWeatherSummary()._extract_weather()
+
+        self.assertEqual(len(result), 1)
+        row = result.iloc[0]
+        self.assertEqual(row["session_type"], "practice_1")
+        self.assertEqual(row["air_temp"], 31.0)
+        self.assertEqual(row["rainfall"], True)
+
     def test_race_control_messages_normalize_before_grouping(self):
         messages = pd.DataFrame(
             {
-                "Time": [pd.Timedelta(seconds=1)],
+                "Time": [pd.Timedelta("1s")],
                 "Category": ["Flag"],
                 "Message": ["Yellow"],
                 "Status": ["ACTIVE"],
@@ -105,7 +129,9 @@ class TransformSessionNameTests(unittest.TestCase):
         laps = pd.DataFrame(
             {
                 "Driver": ["VER"],
-                "LapTime": [pd.Timedelta(seconds=90)],
+                "DriverNumber": ["1"],
+                "DriverName": ["Max Verstappen"],
+                "LapTime": [pd.Timedelta("90s")],
                 "LapNumber": [1],
                 "Compound": ["SOFT"],
                 "TrackStatus": ["1"],

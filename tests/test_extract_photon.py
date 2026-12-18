@@ -41,7 +41,7 @@ class ExtractPhotonTests(unittest.TestCase):
             }
         )
 
-        with patch("f1.extract.print_progress_bar"):
+        with patch("f1.extract.log_progress"):
             result = ExtractPhoton().extract(circuits)
 
         self.assertEqual(
@@ -88,7 +88,7 @@ class ExtractPhotonTests(unittest.TestCase):
             }
         )
 
-        with patch("f1.extract.print_progress_bar"):
+        with patch("f1.extract.log_progress"):
             result = ExtractPhoton().extract(circuits)
 
         get_location_data.assert_called_once()
