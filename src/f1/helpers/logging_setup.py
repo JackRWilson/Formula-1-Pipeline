@@ -10,7 +10,8 @@ import functools
 import logging
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 LOG_FORMAT = "[%(levelname)s]: %(message)s"
@@ -70,6 +71,23 @@ class LevelCounter(logging.Handler):
             self.errors += 1
         else:
             self.warnings += 1
+
+
+@contextmanager
+def count_problems() -> Iterator[LevelCounter]:
+    """Log how many warnings and errors a run or Airflow task produced, even if it fails."""
+    counter = LevelCounter()
+    root = logging.getLogger()
+    root.addHandler(counter)
+    try:
+        yield counter
+    finally:
+        root.removeHandler(counter)
+        logging.getLogger(__name__).info(
+            "Run finished with %d WARNING(s) and %d ERROR(s)",
+            counter.warnings,
+            counter.errors,
+        )
 
 
 def describe_result(result: object) -> str:
