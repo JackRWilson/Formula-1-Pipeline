@@ -16,12 +16,10 @@ from f1.helpers.blob_io import download_df_from_blob
 from f1.helpers.constants import (
     F1SITE_MANIFEST_TABLE,
     FASTF1_EVENT_TABLE,
-    FASTF1_SESSION_TABLE,
-    MAX_ROUNDS_BLOB,
-    PHOTON_LOCATIONS_BLOB,
     RAW_CONTAINER,
     WIKIPEDIA_CIRCUITS_BLOB,
 )
+from f1.load import LoadDatabase
 from f1.transform import (
     TransformCircuit,
     TransformConstructor,
@@ -37,7 +35,6 @@ from f1.transform import (
     TransformSeason,
     TransformWeatherSummary,
 )
-from f1.load import LoadDatabase
 
 logger = logging.getLogger(__name__)
 
@@ -54,13 +51,38 @@ class ETLProcessor:
         logger.info("ETL started")
         logger.info("===== Phase 1/3: extract =====")
         phase_start = time.perf_counter()
-        ExtractF1Site(self._conn).extract()
-        circuits = ExtractWikipedia().extract()
-        ExtractPhoton().extract(circuits)
-        ExtractFastF1(self._conn).extract()
-        ExtractJolpiDrivers().extract()
+        self.extract_f1_site()
+        self.extract_circuits()
+        self.extract_locations()
+        self.extract_fastf1()
+        self.extract_drivers()
         logger.info("Extract finished in %.1fs", time.perf_counter() - phase_start)
 
+        self.transform_and_load()
+        logger.info("ETL complete in %.1fs", time.perf_counter() - started)
+
+    # Each step is one Airflow task
+    # They hand data over through blob storage and the manifest tables so any of them can be retried alone
+    def extract_f1_site(self) -> None:
+        ExtractF1Site(self._conn).extract()
+
+    def extract_circuits(self) -> None:
+        ExtractWikipedia().extract()
+
+    def extract_locations(self) -> None:
+        """Needs the blob written by extract_circuits."""
+        ExtractPhoton().extract(
+            download_df_from_blob(RAW_CONTAINER, WIKIPEDIA_CIRCUITS_BLOB)
+        )
+
+    def extract_fastf1(self) -> None:
+        ExtractFastF1(self._conn).extract()
+
+    def extract_drivers(self) -> None:
+        ExtractJolpiDrivers().extract()
+
+    def transform_and_load(self) -> None:
+        started = time.perf_counter()
         logger.info("===== Phase 2/3: transform =====")
         phase_start = time.perf_counter()
 
@@ -114,8 +136,7 @@ class ETLProcessor:
             race_control_summary=race_control_summary_df,
             tire_performance=tire_performance_df,
         )
-        # Commit what loaded (failed tables were rolled back to their savepoints),
-        # then raise so the run still reports failure.
+        # Commit what loaded then raise so the run still reports failure
         self._conn.commit()
         logger.info(
             "Committed loaded tables; load finished in %.1fs",
@@ -123,10 +144,8 @@ class ETLProcessor:
         )
         if report.problems:
             logger.error(
-                "ETL finished with %d table problem(s) after %.1fs",
+                "Load finished with %d table problem(s) after %.1fs",
                 len(report.problems),
                 time.perf_counter() - started,
             )
         report.raise_if_failed()
-
-        logger.info("ETL complete in %.1fs", time.perf_counter() - started)

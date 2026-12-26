@@ -1,3 +1,4 @@
+import os
 import re
 from pathlib import Path
 from re import Pattern
@@ -23,7 +24,11 @@ F1SITE_MANIFEST_TABLE = "formula_one.f1site_scrape_manifest"
 FASTF1_START_YEAR = 2018
 FASTF1_SESSION_TABLE = "formula_one.fastf1_scrape_manifest"
 FASTF1_EVENT_TABLE = "formula_one.fastf1_event_schedule"
-FASTF1_CACHE_PATH = PROJECT_ROOT / "data" / "cache"
+FASTF1_CACHE_PATH = Path(
+    os.getenv("FORMULA_ONE_CACHE_DIR") or PROJECT_ROOT / "data" / "cache"
+)
+# Sessions last up to ~3h with red flags, and timing data is published after that
+FASTF1_READY_HOURS = 4
 
 WIKIPEDIA_CIRCUITS_URL = "https://en.wikipedia.org/wiki/List_of_Formula_One_circuits"
 MAX_ROUNDS_BLOB = "max_rounds.parquet"
@@ -157,8 +162,7 @@ class BlobSource(NamedTuple):
     pattern: Pattern[str]
     folders: tuple[str, ...]
 
+
 SESSION_SOURCE = BlobSource(SESSION_BLOB_PATTERN, SESSION_BLOB_FOLDERS)
-JOLPI_DRIVERS_SOURCE = BlobSource(
-    JOLPI_DRIVERS_PATTERN, (JOLPI_DRIVERS_BLOB_PREFIX,)
-)
+JOLPI_DRIVERS_SOURCE = BlobSource(JOLPI_DRIVERS_PATTERN, (JOLPI_DRIVERS_BLOB_PREFIX,))
 FASTF1_SOURCE = BlobSource(FASTF1_BLOB_PATTERN, ("fastf1",))

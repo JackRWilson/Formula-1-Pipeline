@@ -35,6 +35,7 @@ from f1.helpers.constants import (
     F1SITE_MANIFEST_TABLE,
     FASTF1_CACHE_PATH,
     FASTF1_EVENT_TABLE,
+    FASTF1_READY_HOURS,
     FASTF1_SESSION_TABLE,
     FASTF1_START_YEAR,
     JOLPI_DRIVER_COLUMNS,
@@ -132,7 +133,9 @@ class ExtractF1Site:
                     ):
                         sessions.append({**session, "round_number": round_number})
 
-                logger.info("Found %d races on the %d results index", round_number, year)
+                logger.info(
+                    "Found %d races on the %d results index", round_number, year
+                )
                 log_progress(index, len(years), label="Discovering seasons")
         finally:
             browser.quit()
@@ -179,14 +182,23 @@ class ExtractF1Site:
         return years
 
     def extract_pending_sessions(self) -> None:
-        """Scrape pending or failed session pages and update their manifest status."""
+        """Scrape pending or failed session pages and update their manifest status.
+
+        Pages of rounds more than three days ahead of race day are left alone.
+        """
         sessions = (
             self._conn.execute(
                 text(f"""
-                select url, year, round_number, session_type
-                from {F1SITE_MANIFEST_TABLE}
-                where status in ('pending', 'failed')
-                order by year, round_number, session_type
+                select m.url, m.year, m.round_number, m.session_type
+                from {F1SITE_MANIFEST_TABLE} m
+                left join {FASTF1_EVENT_TABLE} e
+                    on e.season_year = m.year and e.round_number = m.round_number
+                where m.status in ('pending', 'failed')
+                    and (
+                        e.event_date is null
+                        or e.event_date <= now() + interval '3 days'
+                    )
+                order by m.year, m.round_number, m.session_type
                 """)
             )
             .mappings()
@@ -200,6 +212,7 @@ class ExtractF1Site:
         browser = create_browser()
         failures = []
         unavailable = 0
+        not_published = 0
         try:
             for index, session in enumerate(sessions, start=1):
                 try:
@@ -235,14 +248,19 @@ class ExtractF1Site:
                     )
                 except NoSessionDataError as error:
                     self._conn.rollback()
-                    unavailable += 1
+                    if self._round_is_over(session):
+                        status = "unavailable"
+                        unavailable += 1
+                    else:
+                        status = "pending"
+                        not_published += 1
                     logger.info(
-                        "No data for %s; marked unavailable (%s)", session["url"], error
+                        "No data for %s; marked %s (%s)", session["url"], status, error
                     )
                     self._conn.execute(
                         text(f"""
                             update {F1SITE_MANIFEST_TABLE}
-                            set status = 'unavailable',
+                            set status = :status,
                                 circuit_name = coalesce(:circuit_name, circuit_name),
                                 blob_name = null,
                                 content_sha256 = null,
@@ -251,6 +269,7 @@ class ExtractF1Site:
                             """),
                         {
                             "url": session["url"],
+                            "status": status,
                             "circuit_name": error.circuit_name,
                         },
                     )
@@ -285,9 +304,11 @@ class ExtractF1Site:
             browser.quit()
 
         logger.info(
-            "F1 session scrape finished: %d succeeded, %d unavailable, %d failed",
-            len(sessions) - unavailable - len(failures),
+            "F1 session scrape finished: %d succeeded, %d unavailable, "
+            "%d not published yet, %d failed",
+            len(sessions) - unavailable - not_published - len(failures),
             unavailable,
+            not_published,
             len(failures),
         )
         if failures:
@@ -297,6 +318,25 @@ class ExtractF1Site:
                 len(failures),
                 failures[:10],
             )
+
+    def _round_is_over(self, session: RowMapping) -> bool:
+        """Whether an empty page of this round will stay empty."""
+        if session["year"] < date.today().year:
+            return True
+        return bool(
+            self._conn.execute(
+                text(f"""
+                select exists (
+                    select 1 from {F1SITE_MANIFEST_TABLE}
+                    where year = :year
+                        and round_number = :round_number
+                        and session_type = 'race-result'
+                        and status = 'success'
+                )
+                """),
+                {"year": session["year"], "round_number": session["round_number"]},
+            ).scalar()
+        )
 
     @staticmethod
     def _get_page_circuit_name(data: pd.DataFrame, browser: WebDriver) -> str | None:
@@ -606,12 +646,14 @@ class ExtractF1Site:
         )
         try:
             card_texts = WebDriverWait(browser, 10).until(
-                lambda driver: [
-                    card
-                    for card in driver.execute_script(script)
-                    if re.match(r"\s*ROUND\s+\d+", card.upper())
-                ]
-                or False
+                lambda driver: (
+                    [
+                        card
+                        for card in driver.execute_script(script)
+                        if re.match(r"\s*ROUND\s+\d+", card.upper())
+                    ]
+                    or False
+                )
             )
         except TimeoutException:
             return 0
@@ -658,9 +700,7 @@ class ExtractF1Site:
                     log_progress(index, len(to_fetch), label="Counting rounds")
             finally:
                 browser.quit()
-        max_rounds = [
-            {"year": year, "max_rounds": max_rounds[year]} for year in years
-        ]
+        max_rounds = [{"year": year, "max_rounds": max_rounds[year]} for year in years]
 
         upload_df_to_blob(
             pd.DataFrame(max_rounds),
@@ -887,10 +927,11 @@ class ExtractFastF1:
                             s.session_start_utc,
                             s.session_start_local,
                             e.event_date
-                        ) <= now()
+                        ) <= now() - make_interval(hours => :ready_hours)
                     )
                 order by s.season_year, s.round_number, s.session_number
-                """)
+                """),
+                {"ready_hours": FASTF1_READY_HOURS},
             )
             .mappings()
             .all()

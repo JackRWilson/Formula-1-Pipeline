@@ -16,7 +16,6 @@ from pathlib import Path
 LOG_FORMAT = "[%(levelname)s]: %(message)s"
 DEFAULT_LOG_FILE = Path(__file__).resolve().parents[3] / "logs" / "etl.log"
 
-# Chatty libraries: only let their warnings and errors through.
 NOISY_LOGGERS = (
     "azure",
     "urllib3",
@@ -26,6 +25,12 @@ NOISY_LOGGERS = (
     "matplotlib",
     "alembic",
 )
+
+
+def quiet_noisy_loggers() -> None:
+    """Safe under Airflow too: it changes library log levels, not handlers."""
+    for name in NOISY_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 def configure_logging(
@@ -39,14 +44,13 @@ def configure_logging(
         handlers.append(logging.FileHandler(log_file, mode="a", encoding="utf-8"))
 
     root = logging.getLogger()
-    root.handlers.clear()  # avoid duplicate lines if called twice
+    root.handlers.clear()
     root.setLevel(level)
     for handler in handlers:
         handler.setFormatter(formatter)
         root.addHandler(handler)
 
-    for name in NOISY_LOGGERS:
-        logging.getLogger(name).setLevel(logging.WARNING)
+    quiet_noisy_loggers()
 
 
 class LevelCounter(logging.Handler):
