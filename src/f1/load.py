@@ -56,6 +56,13 @@ COLUMNS: dict[str, list[str]] = {
         "fastest_lap_seconds",
         "fastest_lap_number",
     ],
+    "starting_grid": [
+        "race_id",
+        "driver_id",
+        "constructor_id",
+        "session_type",
+        "starting_position",
+    ],
     "practice_result": [
         "race_id",
         "driver_id",
@@ -175,6 +182,7 @@ def names_compatible(left: frozenset[str], right: frozenset[str]) -> bool:
 # Tables whose rows point at race_id
 RACE_CHILD_TABLES = (
     "race_result",
+    "starting_grid",
     "practice_result",
     "qualifying_result",
     "pit_stop",
@@ -590,6 +598,7 @@ class LoadDatabase:
         drivers: pd.DataFrame,
         races: pd.DataFrame,
         race_results: pd.DataFrame,
+        starting_grids: pd.DataFrame,
         practice_results: pd.DataFrame,
         qualifying_results: pd.DataFrame,
         pit_stops: pd.DataFrame,
@@ -650,6 +659,13 @@ class LoadDatabase:
                 people_keys,
                 lambda: ids.with_people_ids(race_results)[COLUMNS["race_result"]],
                 ("race", "driver", "constructor"),
+            ),
+            Step(
+                "starting_grid",
+                people_keys,
+                lambda: ids.with_people_ids(starting_grids)[COLUMNS["starting_grid"]],
+                ("race", "driver", "constructor"),
+                replace_by=("race_id", "session_type"),
             ),
             Step(
                 "practice_result",
