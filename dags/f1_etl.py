@@ -1,4 +1,5 @@
-"""F1 ETL: every 12 hours during race weekends, the same steps as src/f1/main.py.
+"""F1 ETL: every 12 hours during race weekends, the same steps as src/f1/main.py,
+then predictions for the upcoming rounds.
 
 The schedule fires every 12 hours all year, but `is_race_weekend` skips the rest of
 the run unless an event is on. Manually triggered runs always go ahead.
@@ -6,11 +7,14 @@ the run unless an event is on. Manually triggered runs always go ahead.
 Project code is imported inside the tasks to keep DAG parsing fast.
 """
 
+import logging
 from contextlib import contextmanager
 from datetime import timedelta
 
 import pendulum
 from airflow.sdk import Connection, dag, task
+
+logger = logging.getLogger(__name__)
 
 POSTGRES_CONN_ID = "formula_one_pg"
 
@@ -20,6 +24,9 @@ def f1_engine():
     from sqlalchemy import create_engine
     from sqlalchemy.engine import URL
 
+    from f1.helpers.logging_setup import count_problems, quiet_noisy_loggers
+
+    quiet_noisy_loggers()
     connection = Connection.get(POSTGRES_CONN_ID)
     engine = create_engine(
         URL.create(
@@ -33,7 +40,8 @@ def f1_engine():
         )
     )
     try:
-        yield engine
+        with count_problems():
+            yield engine
     finally:
         engine.dispose()
 
@@ -41,9 +49,7 @@ def f1_engine():
 def run_etl_step(step: str) -> None:
     """Call one ETLProcessor method with its own database connection."""
     from f1.etl import ETLProcessor
-    from f1.helpers.logging_setup import quiet_noisy_loggers
 
-    quiet_noisy_loggers()
     with f1_engine() as engine, engine.connect() as conn:
         getattr(ETLProcessor(conn), step)()
 
@@ -67,10 +73,10 @@ def f1_etl():
         from f1.schedule import current_race_weekend
 
         if dag_run.run_type == "manual":
-            print("Triggered manually: running regardless of the calendar")
+            logger.info("Triggered manually: running regardless of the calendar")
             return True
         event = current_race_weekend(pendulum.now("UTC"))
-        print(f"Race weekend: {event}" if event else "No race weekend: skipping")
+        logger.info("Race weekend: %s", event or "none, skipping")
         return event is not None
 
     @task
@@ -105,9 +111,17 @@ def f1_etl():
     def transform_and_load() -> None:
         run_etl_step("transform_and_load")
 
+    @task
+    def predict() -> None:
+        from f1.predictions.run import predict_upcoming
+
+        with f1_engine() as engine, engine.connect() as conn:
+            predict_upcoming(conn)
+
     migrated = migrate()
     load = transform_and_load()
     is_race_weekend() >> migrated
+    load >> predict()
     migrated >> [extract_f1_site(), extract_fastf1(), extract_drivers()] >> load
     migrated >> extract_circuits() >> extract_locations() >> load
 

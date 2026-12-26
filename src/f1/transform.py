@@ -11,6 +11,8 @@ from sqlalchemy.engine import Connection
 
 from f1.helpers.blob_io import (
     get_blob,
+    get_blob_container_client,
+    list_blobs,
     load_blobs,
     require_columns,
 )
@@ -35,6 +37,7 @@ from f1.helpers.constants import (
     PRACTICE_FOLDERS,
     QUALIFYING_FOLDERS,
     RACE_RESULT_FOLDERS,
+    RAW_CONTAINER,
     SC_COLS,
     SESSION_RESULT_FOLDERS,
     SESSION_SOURCE,
@@ -593,6 +596,7 @@ class TransformRace:
             races_df = self._append_scheduled_races(
                 races_df, event_schedule, event_circuits
             )
+            races_df = self._use_site_race_ids(races_df)
         races_df = self._standardize_circuit_names(races_df, circuit_df)
         return races_df
 
@@ -715,6 +719,31 @@ class TransformRace:
             scheduled_races["race_id"].tolist(),
         )
         return pd.concat([races_df, scheduled_races], ignore_index=True, sort=False)
+
+    @staticmethod
+    def _use_site_race_ids(races_df: pd.DataFrame) -> pd.DataFrame:
+        """Name races without results as the F1 site does, once it has any session.
+
+        Practice, qualifying and grid rows carry the site's race_id ("Las
+        Vegas_2026"), so the race row they refer to must use it too.
+        """
+        scheduled = races_df.index[races_df["source_url"].isna()]
+        if scheduled.empty:
+            return races_df
+        blobs = list_blobs(get_blob_container_client(RAW_CONTAINER), SESSION_SOURCE)
+        races_df = races_df.copy()
+        for index in scheduled:
+            race = races_df.loc[index]
+            sessions = blobs[
+                (blobs["year"] == race["season_year"])
+                & (blobs["round"] == race["round"])
+            ]
+            if sessions.empty:
+                continue
+            race_id = get_blob(sessions["blob_name"].iloc[0])["race_id"].iloc[0]
+            races_df.loc[index, "race_id"] = race_id
+            races_df.loc[index, "race_name"] = race_id.rpartition("_")[0]
+        return races_df
 
     def _extract_races(self) -> pd.DataFrame:
         return load_blobs(
@@ -1245,6 +1274,24 @@ class TransformRaceResult:
             how="left",
             validate="one_to_one",
         )
+
+
+class TransformStartingGrid(TransformRaceResult):
+    """The published grids, including those of races that have not been run yet."""
+
+    @log_step()
+    def transform(self) -> pd.DataFrame:
+        grid_df = self._extract_starting_grid().rename(
+            columns={
+                "team_name": "constructor_name",
+                "start_position": "starting_position",
+            }
+        )
+        grid_df = self._normalize_team_names(grid_df)
+        grid_df["starting_position"] = pd.to_numeric(
+            grid_df["starting_position"].replace("", np.nan), errors="raise"
+        ).astype("Int64")
+        return grid_df.dropna(subset=["starting_position"])
 
 
 class TransformPracticeResult:
