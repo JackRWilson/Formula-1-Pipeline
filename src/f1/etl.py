@@ -35,6 +35,7 @@ from f1.transform import (
     TransformRaceControlSummary,
     TransformRaceResult,
     TransformSeason,
+    TransformStartingGrid,
     TransformWeatherSummary,
 )
 from f1.load import LoadDatabase
@@ -88,6 +89,7 @@ class ETLProcessor:
             circuit_df, event_schedule_df, event_circuits_df
         )
         race_result_df = TransformRaceResult().transform()
+        starting_grid_df = TransformStartingGrid().transform()
         practice_result_df = TransformPracticeResult().transform()
         qualifying_result_df = TransformQualResult().transform()
         pit_stop_df = TransformPitStops().transform()
@@ -107,6 +109,7 @@ class ETLProcessor:
             drivers=driver_df,
             races=race_df,
             race_results=race_result_df,
+            starting_grids=starting_grid_df,
             practice_results=practice_result_df,
             qualifying_results=qualifying_result_df,
             pit_stops=pit_stop_df,

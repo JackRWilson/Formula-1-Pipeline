@@ -1,3 +1,4 @@
+import html
 import logging
 import re
 from datetime import date, datetime
@@ -35,6 +36,7 @@ from f1.helpers.constants import (
     F1SITE_MANIFEST_TABLE,
     FASTF1_CACHE_PATH,
     FASTF1_EVENT_TABLE,
+    FASTF1_READY_HOURS,
     FASTF1_SESSION_TABLE,
     FASTF1_START_YEAR,
     JOLPI_DRIVER_COLUMNS,
@@ -132,7 +134,9 @@ class ExtractF1Site:
                     ):
                         sessions.append({**session, "round_number": round_number})
 
-                logger.info("Found %d races on the %d results index", round_number, year)
+                logger.info(
+                    "Found %d races on the %d results index", round_number, year
+                )
                 log_progress(index, len(years), label="Discovering seasons")
         finally:
             browser.quit()
@@ -179,14 +183,23 @@ class ExtractF1Site:
         return years
 
     def extract_pending_sessions(self) -> None:
-        """Scrape pending or failed session pages and update their manifest status."""
+        """Scrape pending or failed session pages and update their manifest status.
+
+        Pages of rounds more than three days ahead of race day are left alone.
+        """
         sessions = (
             self._conn.execute(
                 text(f"""
-                select url, year, round_number, session_type
-                from {F1SITE_MANIFEST_TABLE}
-                where status in ('pending', 'failed')
-                order by year, round_number, session_type
+                select m.url, m.year, m.round_number, m.session_type
+                from {F1SITE_MANIFEST_TABLE} m
+                left join {FASTF1_EVENT_TABLE} e
+                    on e.season_year = m.year and e.round_number = m.round_number
+                where m.status in ('pending', 'failed')
+                    and (
+                        e.event_date is null
+                        or e.event_date <= now() + interval '3 days'
+                    )
+                order by m.year, m.round_number, m.session_type
                 """)
             )
             .mappings()
@@ -200,6 +213,7 @@ class ExtractF1Site:
         browser = create_browser()
         failures = []
         unavailable = 0
+        not_published = 0
         try:
             for index, session in enumerate(sessions, start=1):
                 try:
@@ -210,7 +224,7 @@ class ExtractF1Site:
                     self._conn.execute(
                         text(f"""
                             update {F1SITE_MANIFEST_TABLE}
-                            set status = 'success',
+                            set status = :status,
                                 circuit_name = coalesce(:circuit_name, circuit_name),
                                 blob_name = :blob_name,
                                 content_sha256 = :content_sha256,
@@ -219,6 +233,7 @@ class ExtractF1Site:
                             """),
                         {
                             "url": session["url"],
+                            "status": self._scraped_status(session),
                             "circuit_name": circuit_name,
                             "blob_name": blob_name,
                             "content_sha256": content_sha256,
@@ -235,14 +250,19 @@ class ExtractF1Site:
                     )
                 except NoSessionDataError as error:
                     self._conn.rollback()
-                    unavailable += 1
+                    if self._round_is_over(session):
+                        status = "unavailable"
+                        unavailable += 1
+                    else:
+                        status = "pending"
+                        not_published += 1
                     logger.info(
-                        "No data for %s; marked unavailable (%s)", session["url"], error
+                        "No data for %s; marked %s (%s)", session["url"], status, error
                     )
                     self._conn.execute(
                         text(f"""
                             update {F1SITE_MANIFEST_TABLE}
-                            set status = 'unavailable',
+                            set status = :status,
                                 circuit_name = coalesce(:circuit_name, circuit_name),
                                 blob_name = null,
                                 content_sha256 = null,
@@ -251,6 +271,7 @@ class ExtractF1Site:
                             """),
                         {
                             "url": session["url"],
+                            "status": status,
                             "circuit_name": error.circuit_name,
                         },
                     )
@@ -285,9 +306,11 @@ class ExtractF1Site:
             browser.quit()
 
         logger.info(
-            "F1 session scrape finished: %d succeeded, %d unavailable, %d failed",
-            len(sessions) - unavailable - len(failures),
+            "F1 session scrape finished: %d succeeded, %d unavailable, "
+            "%d not published yet, %d failed",
+            len(sessions) - unavailable - not_published - len(failures),
             unavailable,
+            not_published,
             len(failures),
         )
         if failures:
@@ -297,6 +320,32 @@ class ExtractF1Site:
                 len(failures),
                 failures[:10],
             )
+
+    def _scraped_status(self, session: RowMapping) -> str:
+        if session["session_type"] == "starting-grid" and not self._round_is_over(
+            session
+        ):
+            return "pending"
+        return "success"
+
+    def _round_is_over(self, session: RowMapping) -> bool:
+        """Whether the race result is in, so this round's pages are final."""
+        if session["year"] < date.today().year:
+            return True
+        return bool(
+            self._conn.execute(
+                text(f"""
+                select exists (
+                    select 1 from {F1SITE_MANIFEST_TABLE}
+                    where year = :year
+                        and round_number = :round_number
+                        and session_type = 'race-result'
+                        and status = 'success'
+                )
+                """),
+                {"year": session["year"], "round_number": session["round_number"]},
+            ).scalar()
+        )
 
     @staticmethod
     def _get_page_circuit_name(data: pd.DataFrame, browser: WebDriver) -> str | None:
@@ -606,12 +655,14 @@ class ExtractF1Site:
         )
         try:
             card_texts = WebDriverWait(browser, 10).until(
-                lambda driver: [
-                    card
-                    for card in driver.execute_script(script)
-                    if re.match(r"\s*ROUND\s+\d+", card.upper())
-                ]
-                or False
+                lambda driver: (
+                    [
+                        card
+                        for card in driver.execute_script(script)
+                        if re.match(r"\s*ROUND\s+\d+", card.upper())
+                    ]
+                    or False
+                )
             )
         except TimeoutException:
             return 0
@@ -658,9 +709,7 @@ class ExtractF1Site:
                     log_progress(index, len(to_fetch), label="Counting rounds")
             finally:
                 browser.quit()
-        max_rounds = [
-            {"year": year, "max_rounds": max_rounds[year]} for year in years
-        ]
+        max_rounds = [{"year": year, "max_rounds": max_rounds[year]} for year in years]
 
         upload_df_to_blob(
             pd.DataFrame(max_rounds),
@@ -685,7 +734,8 @@ class ExtractFastF1:
         return sessions
 
     def discover_sessions(self) -> list[dict]:
-        newest_year = date.today().year
+        # Next season's calendar is out long before its first race
+        newest_year = date.today().year + 1
         logger.info(
             "Discovering FastF1 event schedules for %d-%d",
             FASTF1_START_YEAR,
@@ -697,6 +747,8 @@ class ExtractFastF1:
         for year in range(FASTF1_START_YEAR, newest_year + 1):
             schedule = fastf1.get_event_schedule(year, include_testing=False)
             events, sessions = self._schedule_records(schedule, year)
+            if not events:
+                events = self._f1_site_events(year)
             event_records.extend(events)
             session_records.extend(sessions)
             logger.info(
@@ -779,6 +831,70 @@ class ExtractFastF1:
             len(session_records),
         )
         return session_records
+
+    @classmethod
+    def _f1_site_events(cls, year: int) -> list[dict]:
+        """Rounds on the F1 site's calendar, for a season FastF1 does not have yet.
+
+        Once FastF1 publishes the season, its schedule overwrites these rows.
+        """
+        url = f"https://www.formula1.com/en/racing/{year}"
+        try:
+            response = requests.get(url, timeout=30)
+            response.raise_for_status()
+        except requests.RequestException as error:
+            logger.warning("Could not read the %d calendar: %s", year, error)
+            return []
+        response.encoding = "utf-8"
+        events = cls._parse_calendar(response.text, year)
+        logger.info("Read %d rounds from the F1 site's %d calendar", len(events), year)
+        return events
+
+    @staticmethod
+    def _parse_calendar(page: str, year: int) -> list[dict]:
+        """Read the round cards: "Round 6", "Miami", official name, "30 Apr - 02 May".
+
+        Testing has a card without a round number. The banner on top may call it
+        "Round 1", but banner cards have no official name, so they are skipped.
+        """
+        cards = re.findall(
+            rf'<a\b[^>]*href="[^"]*/racing/{year}/[^"]*"[^>]*>(.*?)</a>', page, re.S
+        )
+        events = {}
+        for card in cards:
+            card = re.sub(r"<!--.*?-->", "", card, flags=re.S)
+            parts = [html.unescape(part).strip() for part in re.split(r"<[^>]+>", card)]
+            parts = [part for part in parts if part]
+            round_match = re.fullmatch(r"round (\d+)", parts[0].lower()) if parts else None
+            name_index = next(
+                (i for i, part in enumerate(parts) if part.startswith("FORMULA 1 ")), None
+            )
+            if (
+                not round_match
+                or name_index is None
+                or "called off" in " ".join(parts).lower()
+            ):
+                continue
+            dates = " ".join(parts[name_index + 1 :])
+            last_day = re.search(r"-\s*(\d{1,2}) ([A-Za-z]{3})", dates)
+            if not last_day:
+                raise ValueError(f"No dates on the {year} calendar card: {parts}")
+            round_number = int(round_match.group(1))
+            events[round_number] = {
+                "season_year": year,
+                "round_number": round_number,
+                "event_name": f"{parts[name_index - 1]} Grand Prix",
+                "official_event_name": parts[name_index],
+                "country": None,
+                "location": None,
+                "event_date": datetime.strptime(
+                    f"{last_day.group(1)} {last_day.group(2)} {year} +0000",
+                    "%d %b %Y %z",
+                ),
+                "event_format": None,
+                "f1_api_support": False,
+            }
+        return list(events.values())
 
     @classmethod
     def _schedule_records(
@@ -887,10 +1003,11 @@ class ExtractFastF1:
                             s.session_start_utc,
                             s.session_start_local,
                             e.event_date
-                        ) <= now()
+                        ) <= now() - make_interval(hours => :ready_hours)
                     )
                 order by s.season_year, s.round_number, s.session_number
-                """)
+                """),
+                {"ready_hours": FASTF1_READY_HOURS},
             )
             .mappings()
             .all()
@@ -1009,6 +1126,13 @@ class ExtractFastF1:
             blob_names[f"{data_type}_blob_name"] = blob_name
 
         has_data = any(blob_names.values())
+        if has_data and blob_names["laps_blob_name"] is None:
+            logger.warning(
+                "FastF1 returned no laps for %s %s %s, only other data",
+                session_info["season_year"],
+                session_info["event_name"],
+                session_info["session_name"],
+            )
         logger.info(
             "FastF1 %s %s %s: %s",
             session_info["season_year"],

@@ -56,6 +56,13 @@ COLUMNS: dict[str, list[str]] = {
         "fastest_lap_seconds",
         "fastest_lap_number",
     ],
+    "starting_grid": [
+        "race_id",
+        "driver_id",
+        "constructor_id",
+        "session_type",
+        "starting_position",
+    ],
     "practice_result": [
         "race_id",
         "driver_id",
@@ -170,6 +177,19 @@ def names_compatible(left: frozenset[str], right: frozenset[str]) -> bool:
     {"nico", "hulkenberg"}        vs {"nico", "rosberg"}            -> False
     """
     return bool(left) and bool(right) and (left <= right or right <= left)
+
+
+# Tables whose rows point at race_id
+RACE_CHILD_TABLES = (
+    "race_result",
+    "starting_grid",
+    "practice_result",
+    "qualifying_result",
+    "pit_stop",
+    "weather_summary",
+    "race_control_summary",
+    "driver_session_tire_performance",
+)
 
 
 class TableWriter:
@@ -578,6 +598,7 @@ class LoadDatabase:
         drivers: pd.DataFrame,
         races: pd.DataFrame,
         race_results: pd.DataFrame,
+        starting_grids: pd.DataFrame,
         practice_results: pd.DataFrame,
         qualifying_results: pd.DataFrame,
         pit_stops: pd.DataFrame,
@@ -604,7 +625,9 @@ class LoadDatabase:
         def race_rows() -> pd.DataFrame:
             circuit_ids = self._writer.read("circuit", ["circuit_name", "circuit_id"])
             joined = resolve_fk(races, circuit_ids, ["circuit_name"], "circuit_id")
-            return joined[COLUMNS["race"]]
+            rows = joined[COLUMNS["race"]]
+            self._rename_changed_races(rows)
+            return rows
 
         def tire_rows() -> pd.DataFrame:
             with_race = ids.with_published_race_id(tire_performance)
@@ -636,6 +659,13 @@ class LoadDatabase:
                 people_keys,
                 lambda: ids.with_people_ids(race_results)[COLUMNS["race_result"]],
                 ("race", "driver", "constructor"),
+            ),
+            Step(
+                "starting_grid",
+                people_keys,
+                lambda: ids.with_people_ids(starting_grids)[COLUMNS["starting_grid"]],
+                ("race", "driver", "constructor"),
+                replace_by=("race_id", "session_type"),
             ),
             Step(
                 "practice_result",
@@ -709,6 +739,40 @@ class LoadDatabase:
             else:
                 logger.warning("  %-32s skipped %s", table, result.detail)
         return report
+
+    def _rename_changed_races(self, races: pd.DataFrame) -> None:
+        """Move rounds stored under another race_id over to their new one.
+
+        A round loaded mid-weekend is named after the FastF1 event ("Las Vegas
+        Grand Prix_2026"); its published result uses the F1 site's name ("Las
+        Vegas_2026"). (season_year, round) is unique, so the old row has to make way.
+        """
+        stored = self._writer.read("race", ["race_id", "season_year", "round"])
+        changed = races.merge(
+            stored, on=["season_year", "round"], suffixes=("", "_stored")
+        )
+        changed = changed[changed["race_id"] != changed["race_id_stored"]]
+        for row in changed.itertuples(index=False):
+            ids = {"old": row.race_id_stored, "new": row.race_id}
+            logger.info("Renaming race %(old)s to %(new)s", ids)
+            self._conn.execute(
+                text(f"update {SCHEMA}.race set round = null where race_id = :old"),
+                ids,
+            )
+            self._writer.upsert(
+                races[races["race_id"] == row.race_id], "race", ["race_id"]
+            )
+            for table in RACE_CHILD_TABLES:
+                self._conn.execute(
+                    text(
+                        f"update {SCHEMA}.{table} set race_id = :new "
+                        "where race_id = :old"
+                    ),
+                    ids,
+                )
+            self._conn.execute(
+                text(f"delete from {SCHEMA}.race where race_id = :old"), ids
+            )
 
     def _run_step(self, step: Step, report: LoadReport) -> StepResult:
         blocked = [t for t in step.requires if report.results[t].status != "loaded"]
