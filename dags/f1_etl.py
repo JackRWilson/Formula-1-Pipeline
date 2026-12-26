@@ -1,0 +1,115 @@
+"""F1 ETL: every 12 hours during race weekends, the same steps as src/f1/main.py.
+
+The schedule fires every 12 hours all year, but `is_race_weekend` skips the rest of
+the run unless an event is on. Manually triggered runs always go ahead.
+
+Project code is imported inside the tasks to keep DAG parsing fast.
+"""
+
+from contextlib import contextmanager
+from datetime import timedelta
+
+import pendulum
+from airflow.sdk import Connection, dag, task
+
+POSTGRES_CONN_ID = "formula_one_pg"
+
+
+@contextmanager
+def f1_engine():
+    from sqlalchemy import create_engine
+    from sqlalchemy.engine import URL
+
+    connection = Connection.get(POSTGRES_CONN_ID)
+    engine = create_engine(
+        URL.create(
+            "postgresql+psycopg",
+            username=connection.login,
+            password=connection.password,
+            host=connection.host,
+            port=connection.port,
+            database=connection.schema,
+            query={"options": "-c search_path=formula_one"},
+        )
+    )
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+
+
+def run_etl_step(step: str) -> None:
+    """Call one ETLProcessor method with its own database connection."""
+    from f1.etl import ETLProcessor
+    from f1.helpers.logging_setup import quiet_noisy_loggers
+
+    quiet_noisy_loggers()
+    with f1_engine() as engine, engine.connect() as conn:
+        getattr(ETLProcessor(conn), step)()
+
+
+@dag(
+    schedule="0 0,12 * * *",
+    start_date=pendulum.datetime(2026, 1, 1, tz="UTC"),
+    catchup=False,
+    max_active_runs=1,
+    default_args={
+        "retries": 2,
+        "retry_delay": timedelta(minutes=5),
+        "execution_timeout": timedelta(hours=3),
+    },
+    tags=["f1"],
+    doc_md=__doc__,
+)
+def f1_etl():
+    @task.short_circuit
+    def is_race_weekend(dag_run=None) -> bool:
+        from f1.schedule import current_race_weekend
+
+        if dag_run.run_type == "manual":
+            print("Triggered manually: running regardless of the calendar")
+            return True
+        event = current_race_weekend(pendulum.now("UTC"))
+        print(f"Race weekend: {event}" if event else "No race weekend: skipping")
+        return event is not None
+
+    @task
+    def migrate() -> None:
+        from f1.migrate import upgrade_to_head
+
+        with f1_engine() as engine:
+            upgrade_to_head(engine)
+
+    @task
+    def extract_f1_site() -> None:
+        run_etl_step("extract_f1_site")
+
+    @task
+    def extract_circuits() -> None:
+        run_etl_step("extract_circuits")
+
+    @task
+    def extract_locations() -> None:
+        run_etl_step("extract_locations")
+
+    @task
+    def extract_fastf1() -> None:
+        run_etl_step("extract_fastf1")
+
+    @task
+    def extract_drivers() -> None:
+        run_etl_step("extract_drivers")
+
+    # only runs once every extract has succeeded
+    @task
+    def transform_and_load() -> None:
+        run_etl_step("transform_and_load")
+
+    migrated = migrate()
+    load = transform_and_load()
+    is_race_weekend() >> migrated
+    migrated >> [extract_f1_site(), extract_fastf1(), extract_drivers()] >> load
+    migrated >> extract_circuits() >> extract_locations() >> load
+
+
+f1_etl()

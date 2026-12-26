@@ -652,18 +652,16 @@ class TransformRace:
             event_circuits["circuit_name"].astype(str).str.strip()
         )
         event_circuits = event_circuits[event_circuits["circuit_name"].ne("")]
-        conflicts = event_circuits.groupby(
-            ["season_year", "round_number"]
-        )["circuit_name"].nunique()
+        conflicts = event_circuits.groupby(["season_year", "round_number"])[
+            "circuit_name"
+        ].nunique()
         conflicts = conflicts[conflicts > 1]
         if not conflicts.empty:
             raise ValueError(
                 "F1-site pages disagree on scheduled event circuit names: "
                 f"{conflicts.index.tolist()[:10]}"
             )
-        event_circuits = event_circuits.drop_duplicates(
-            ["season_year", "round_number"]
-        )
+        event_circuits = event_circuits.drop_duplicates(["season_year", "round_number"])
         scheduled = scheduled.merge(
             event_circuits,
             on=["season_year", "round_number"],
@@ -943,9 +941,7 @@ class TransformRace:
     def _normalize_city(city) -> str:
         if pd.isna(city):
             return ""
-        return " ".join(
-            TransformRace._strip_accents(str(city)).casefold().split()
-        )
+        return " ".join(TransformRace._strip_accents(str(city)).casefold().split())
 
 
 class TransformRaceResult:
@@ -1372,8 +1368,6 @@ class TransformQualResult:
             parsed = parse_lap_strings(df[col].replace("", np.nan))
             df[col] = parsed["seconds"].round(3)
 
-        # NC / DQ / RT (not classified, disqualified, retired) have no position;
-        # keep the code in qualifying_status, like race_result.result_status.
         raw = df["qualifying_position"].astype("string").str.strip().str.upper()
         position = pd.to_numeric(raw, errors="coerce")
         status = raw.where(position.isna())
@@ -1444,9 +1438,9 @@ class TransformPitStops:
             )
         df["pit_duration_seconds"] = parsed
         for col in ("stop_number", "stop_lap"):
-            df[col] = pd.to_numeric(
-                df[col].replace("", np.nan), errors="raise"
-            ).astype("Int64")
+            df[col] = pd.to_numeric(df[col].replace("", np.nan), errors="raise").astype(
+                "Int64"
+            )
         return df
 
     def _normalize_team_names(self, pits_df: pd.DataFrame) -> pd.DataFrame:
@@ -1571,7 +1565,11 @@ class TransformRaceControlSummary:
     @staticmethod
     def _normalize_flags(flags: pd.Series) -> pd.Series:
         return (
-            flags.astype(str).str.lower().str.strip().str.replace("_", " ", regex=False)
+            flags.astype("string")
+            .fillna("none")
+            .str.lower()
+            .str.strip()
+            .str.replace("_", " ", regex=False)
         )
 
     @staticmethod
@@ -1672,9 +1670,7 @@ class TransformDriverSessionTirePerformance:
         before = len(df)
         df = self._normalize_compounds(df)
         if len(df) != before:
-            logger.info(
-                "Dropped %d laps on unknown/test compounds", before - len(df)
-            )
+            logger.info("Dropped %d laps on unknown/test compounds", before - len(df))
         before = len(df)
         df = self._drop_slow_outliers(df)
         logger.info(

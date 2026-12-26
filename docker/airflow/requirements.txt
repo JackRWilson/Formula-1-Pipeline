@@ -3,3 +3,9 @@ azure-storage-blob
 pyarrow
 fastf1
 alembic
+psycopg[binary]
+selenium
+rapidfuzz
+scikit-learn
+python-dotenv
+dynaconf
