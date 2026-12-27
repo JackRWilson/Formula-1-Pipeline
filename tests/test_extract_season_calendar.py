@@ -1,3 +1,5 @@
+import base64
+import json
 import unittest
 
 from f1.extract import ExtractFastF1
@@ -5,7 +7,10 @@ from f1.extract import ExtractFastF1
 
 def card(*texts: str, path: str = "bahrain") -> str:
     spans = "".join(f"<span>{text}</span>" for text in texts)
-    return f'<a class="card" href="/en/racing/2027/{path}">{spans}</a>'
+    context = base64.b64encode(json.dumps({"trackName": "Sakhir"}).encode()).decode()
+    return (
+        f'<a data-f1rd-a7s-context="{context}" href="/en/racing/2027/{path}">{spans}</a>'
+    )
 
 
 class SeasonCalendarTests(unittest.TestCase):
@@ -56,6 +61,7 @@ class SeasonCalendarTests(unittest.TestCase):
                 (3, "Italy Grand Prix", "2027-09-05"),
             ],
         )
+        self.assertEqual(events[0]["location"], "Sakhir")
         self.assertEqual(
             events[2]["official_event_name"], "FORMULA 1 GRAN PREMIO D'ITALIA 2027"
         )

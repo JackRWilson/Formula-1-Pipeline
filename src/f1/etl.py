@@ -113,7 +113,10 @@ class ETLProcessor:
         race_result_df = TransformRaceResult().transform()
         starting_grid_df = TransformStartingGrid().transform()
         practice_result_df = TransformPracticeResult().transform()
-        qualifying_result_df = TransformQualResult().transform()
+        qualifying = TransformQualResult()
+        qualifying_result_df = qualifying.add_absent_drivers(
+            qualifying.transform(), starting_grid_df, race_result_df
+        )
         pit_stop_df = TransformPitStops().transform()
         weather_summary_df = TransformWeatherSummary().transform()
         race_control_summary_df = TransformRaceControlSummary().transform()
