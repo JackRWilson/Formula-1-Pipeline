@@ -15,13 +15,19 @@ def test_each_push_replaces_the_data_branch(tmp_path):
     remote = tmp_path / "remote.git"
     subprocess.run(["git", "init", "--quiet", "--bare", str(remote)], check=True)
 
-    for name in ("old.json", "new.json"):
-        folder = tmp_path / name
-        folder.mkdir()
-        (folder / name).write_text("{}")
+    for season in ("2025", "2026"):
+        folder = tmp_path / season
+        (folder / season).mkdir(parents=True)
+        for name in ("index.json", f"{season}.json", f"{season}/1.json", ".env"):
+            (folder / name).write_text("{}")
         push_folder(folder, str(remote), "token")
 
-    assert git(remote, "ls-tree", "-r", "--name-only", DATA_BRANCH) == ["new.json"]
+    assert git(remote, "ls-tree", "-r", "--name-only", DATA_BRANCH) == [
+        ".gitignore",
+        "2026.json",
+        "2026/1.json",
+        "index.json",
+    ]
     assert git(remote, "rev-list", "--count", DATA_BRANCH) == ["1"]
 
 

@@ -22,6 +22,14 @@ logger = logging.getLogger(__name__)
 REPO = "JackRWilson/Formula-1-Pipeline"
 DATA_BRANCH = "site-data"
 
+GITIGNORE = """\
+/*
+!/.gitignore
+!/index.json
+!/[0-9][0-9][0-9][0-9]
+!/[0-9][0-9][0-9][0-9].json
+"""
+
 
 def publish_site(conn: Connection, token: str) -> None:
     with tempfile.TemporaryDirectory() as folder:
@@ -59,6 +67,7 @@ def push_folder(folder: Path, remote: str, token: str) -> None:
         if result.returncode:
             raise RuntimeError(f"git {args[0]} failed: {result.stderr.strip()}")
 
+    (folder / ".gitignore").write_text(GITIGNORE, encoding="utf-8")
     git("init", "--quiet")
     git("config", "user.name", "Gridcast pipeline")
     git("config", "user.email", "gridcast@localhost")
