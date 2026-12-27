@@ -7,7 +7,7 @@ from f1.extract import ExtractFastF1
 
 def card(*texts: str, path: str = "bahrain") -> str:
     spans = "".join(f"<span>{text}</span>" for text in texts)
-    context = base64.b64encode(json.dumps({"trackName": "Sakhir"}).encode()).decode()
+    context = base64.b64encode(json.dumps({"trackName": "Bahrain"}).encode()).decode()
     return (
         f'<a data-f1rd-a7s-context="{context}" href="/en/racing/2027/{path}">{spans}</a>'
     )

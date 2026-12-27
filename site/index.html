@@ -8,18 +8,18 @@
 <meta name="theme-color" content="#0b0b11">
 <link rel="icon" type="image/svg+xml" href="mark.svg">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira:wdth,wght@125,700&family=Titillium+Web:wght@400;600;700;900&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@112,700&family=Titillium+Web:wght@400;600;700;900&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="#/"><img src="mark.svg" alt="" width="28" height="28"><span>Gridcast</span></a>
+  <button class="brand" data-go="#/"><img src="mark.svg" alt="" width="30" height="30"><span>Gridcast</span></button>
   <nav id="tabs" aria-label="Main"></nav>
   <details class="settings" id="settings">
-    <summary>Settings</summary>
+    <summary aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.2 4.6L10.4 1.7L13.6 1.7L13.8 4.6L15.9 5.5L18.1 3.6L20.4 5.9L18.5 8.1L19.4 10.2L22.3 10.4L22.3 13.6L19.4 13.8L18.5 15.9L20.4 18.1L18.1 20.4L15.9 18.5L13.8 19.4L13.6 22.3L10.4 22.3L10.2 19.4L8.1 18.5L5.9 20.4L3.6 18.1L5.5 15.9L4.6 13.8L1.7 13.6L1.7 10.4L4.6 10.2L5.5 8.1L3.6 5.9L5.9 3.6L8.1 5.5z"/><circle cx="12" cy="12" r="3.4"/></svg></summary>
     <div class="panel">
       <label class="switch">
-        <span><b>Show results</b><small>Off keeps podiums and finishing orders hidden.</small></span>
+        <span><b>Show results</b><small>Off hides podiums and finishing orders.</small></span>
         <input type="checkbox" role="switch" id="spoilers">
       </label>
     </div>
@@ -27,7 +27,7 @@
 </header>
 <main id="view" tabindex="-1"><p class="wait">Loading the season…</p></main>
 <footer>
-  <p>Gridcast is an unofficial fan project, not associated with the Formula 1 companies or the FIA. FORMULA 1 and related marks are trademarks of Formula One Licensing BV. Track outlines from <a href="https://github.com/bacinger/f1-circuits">f1-circuits</a> by Tomislav Bacinger (MIT).</p>
+  <p>Unofficial fan project, not associated with Formula 1 or the FIA. FORMULA 1 is a trademark of Formula One Licensing BV. Track outlines: <span class="link" role="link" tabindex="0" data-go="https://github.com/bacinger/f1-circuits">f1-circuits</span> by Tomislav Bacinger (MIT).</p>
   <p id="updated"></p>
 </footer>
 <script src="app.js"></script>
