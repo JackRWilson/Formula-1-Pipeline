@@ -1,7 +1,10 @@
 "use strict";
 
-// Add future pages (results, drivers, teams, retention) here and in route()
-const TABS = [{ name: "Schedule", href: "#/" }];
+// Add future pages (results, drivers, teams) here and in draw()
+const TABS = [
+  { name: "Schedule", href: "#/" },
+  { name: "Retention", href: "#/retention" },
+];
 
 const TEAM_COLORS = {
   "Alfa Romeo": "#900000", AlphaTauri: "#2b4562", Alpine: "#0093cc", "Aston Martin": "#229971",
@@ -133,6 +136,14 @@ function raceCard(season, race, isNext) {
   </div></li>`;
 }
 
+const seasonPicker = (seasons, year, path) =>
+  `<label for="year">Season
+    <select id="year" data-path="${path}">${[...seasons]
+      .reverse()
+      .map((y) => `<option${y === year ? " selected" : ""}>${y}</option>`)
+      .join("")}</select>
+  </label>`;
+
 async function showSchedule(year) {
   const front = currentSeason();
   const [frontRaces, races, following] = await Promise.all([
@@ -141,15 +152,12 @@ async function showSchedule(year) {
     info.seasons.includes(front + 1) ? load(`data/${front + 1}.json`) : [],
   ]);
   const next = races.find((race) => !race.podium.length);
-  const years = [...info.seasons].reverse();
   document.title = `Gridcast ${year}`;
   return `${hero(front, frontRaces, following[0])}
     <section class="schedule band" id="schedule">
       <div class="head">
         <h2>${year} schedule</h2>
-        <label for="year">Season
-          <select id="year">${years.map((y) => `<option${y === year ? " selected" : ""}>${y}</option>`).join("")}</select>
-        </label>
+        ${seasonPicker(info.seasons, year, "#/")}
       </div>
       <ol class="races">${races.map((race) => raceCard(year, race, race === next)).join("")}</ol>
     </section>`;
@@ -281,16 +289,79 @@ async function showRace(year, round) {
     <section class="race-body band">${tab === "results" ? resultsTab(race, shown) : predictionsTab(race, shown)}</section>`;
 }
 
+function retentionTable(drivers) {
+  const predicted = drivers[0].chance != null;
+  const known = drivers[0].outcome != null;
+  const next = (row) =>
+    ({ stayed: "Stayed", switched: `To ${row.next_team}`, left: "No seat" })[row.outcome];
+  const body = drivers.map((row) => {
+    const right = predicted && known && row.chance > 0.5 === (row.outcome === "stayed");
+    return `<tr>
+      ${spoilersOn() ? `<td class="pos">${row.season_rank}</td>` : ""}
+      <td class="driver" ${teamStyle(row.team)}>${esc(row.first)} <strong>${esc(row.last)}</strong><small>${esc(row.team)}</small></td>
+      ${predicted ? `<td class="chance"><div><i style="width:${70 * row.chance}%"></i>${percent(row.chance)}</div></td>` : ""}
+      ${known ? `<td class="num${right ? " hit" : ""}">${esc(next(row))}</td>` : ""}
+    </tr>`;
+  });
+  return `<table><thead><tr>${spoilersOn() ? '<th><span aria-label="Championship position">Pos</span></th>' : ""}<th>Driver</th>
+    ${predicted ? "<th>Chance of staying</th>" : ""}${known ? '<th class="num">Next season</th>' : ""}</tr></thead>
+    <tbody>${body.join("")}</tbody></table>`;
+}
+
+const stayRates = (group) => `<section><h3>${esc(group.title)}</h3>
+  <table class="rates">${group.rows
+    .map(
+      (row) => `<tr><th scope="row">${esc(row.name)}</th>
+      <td class="chance"><div><i style="width:${(80 * row.stayed) / row.drivers}%"></i>${percent(row.stayed / row.drivers)}</div></td>
+      <td class="num">${row.stayed} of ${row.drivers}</td></tr>`,
+    )
+    .join("")}</table></section>`;
+
+async function showRetention(wanted) {
+  const { seasons, groups, record } = await load("data/retention.json");
+  const years = Object.keys(seasons).map(Number);
+  const year = years.includes(wanted) ? wanted : years.at(-1);
+  const drivers = seasons[year];
+  const known = drivers[0].outcome != null;
+  const note = known
+    ? drivers[0].chance != null
+      ? "Worked out from earlier seasons only. Green means the prediction leaned the right way."
+      : "The first seasons in the data have no prediction: the model learns from them."
+    : "Based on results only. The model doesn't know about contracts, retirements or announced moves.";
+  document.title = "Gridcast Retention";
+  return `<section class="race-head band"><div class="page-title">
+      <h1>${known ? `Who kept their seat for ${year + 1}?` : `Who keeps their seat for ${year + 1}?`}</h1>
+      <p>The chance that each ${year} driver starts ${year + 1} with the same team.</p>
+    </div></section>
+    <section class="race-body band retention">
+      <div>
+        <div class="head"><p class="note">${note}</p>${seasonPicker(years, year, "#/retention/")}</div>
+        ${retentionTable(drivers)}
+      </div>
+      <aside>
+        <h2>Who tends to stay</h2>
+        <p class="note">Share of drivers who kept their seat, ${years[0]} to ${years.at(-1) - 1}.</p>
+        ${groups.map(stayRates).join("")}
+        <h2>How good are the predictions?</h2>
+        <p class="note">Since ${record.since} they were right for ${record.correct} of ${record.drivers} drivers. Always guessing that a driver stays gets ${record.stayed}, so read them as a ranking of who is most at risk.</p>
+        <p class="note">A renamed team counts as the same team. Drivers with fewer than five races in a season are left out.</p>
+      </aside>
+    </section>`;
+}
+
 let drawing = 0;
 async function draw() {
   const turn = ++drawing;
-  const [year, round] = location.hash.replace(/^#\/?/, "").split("/").map(Number);
+  const parts = location.hash.replace(/^#\/?/, "").split("/");
+  const retention = parts[0] === "retention";
+  const [year, round] = parts.map(Number);
   let html;
   try {
     tracks ??= await load("tracks.json");
     info ??= await load("data/index.json");
     const season = info.seasons.includes(year) ? year : currentSeason();
-    html = round ? await showRace(season, round) : await showSchedule(season);
+    if (retention) html = await showRetention(round);
+    else html = round ? await showRace(season, round) : await showSchedule(season);
   } catch (error) {
     console.error(error);
     html = `<p class="wait">This page could not be loaded. <a href="#/">Back to the schedule</a></p>`;
@@ -299,7 +370,7 @@ async function draw() {
   view.innerHTML = html;
   spoilerSwitch.checked = spoilersOn();
   document.getElementById("tabs").innerHTML = TABS.map(
-    (tab) => `<a href="${tab.href}" aria-current="page">${tab.name}</a>`,
+    (tab) => `<a href="${tab.href}"${(tab.name === "Retention") === retention ? ' aria-current="page"' : ""}>${tab.name}</a>`,
   ).join("");
   if (info)
     document.getElementById("updated").textContent =
@@ -340,7 +411,7 @@ view.addEventListener("click", (event) => {
   redraw(button.id === "reveal" ? "#session" : "#reveal");
 });
 view.addEventListener("change", (event) => {
-  if (event.target.id === "year") location.hash = `#/${event.target.value}`;
+  if (event.target.id === "year") location.hash = event.target.dataset.path + event.target.value;
   if (event.target.id === "session") {
     choice.result = event.target.value;
     redraw("#session");

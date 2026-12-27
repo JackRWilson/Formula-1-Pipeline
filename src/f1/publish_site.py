@@ -25,9 +25,8 @@ DATA_BRANCH = "site-data"
 GITIGNORE = """\
 /*
 !/.gitignore
-!/index.json
+!/*.json
 !/[0-9][0-9][0-9][0-9]
-!/[0-9][0-9][0-9][0-9].json
 """
 
 

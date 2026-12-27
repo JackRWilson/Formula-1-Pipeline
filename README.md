@@ -49,7 +49,7 @@ The intended flow is:
 2. **Transform:** clean and join it with modules in `src/f1/transformations/`.
 3. **Analyze:** build prediction and retention datasets and results for their respective use cases.
 
-Predictions are stored in PostgreSQL (see [Predictions](#predictions)). The retention analysis still has to be moved to the shared tables.
+Predictions are stored in PostgreSQL (see [Predictions](#predictions)). The retention analysis reads the same tables and goes straight to the website (see [Website](#website)).
 
 The `data/` directory contains local datasets and may include large generated files. Check `.gitignore` and Git status before committing data; use external storage or a data-versioning solution for large datasets that need to be shared.
 
@@ -137,7 +137,7 @@ Over 2019-2026 the `post_qualifying` favourite won 58% of races, against 54% for
 
 ## Website
 
-`site/` is **Gridcast**, a static site (no build step) with the season schedule and each race's predictions. Results stay hidden until **Show results** is turned on in Settings. It reads JSON files exported from PostgreSQL:
+`site/` is **Gridcast**, a static site (no build step) with the season schedule, each race's predictions and each driver's chance of keeping their seat (`src/f1/retention/`). Results stay hidden until **Show results** is turned on in Settings. It reads JSON files exported from PostgreSQL:
 
 ```powershell
 python src/f1/export_site.py            # refresh site/data

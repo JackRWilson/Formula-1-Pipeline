@@ -3,7 +3,8 @@
     python src/f1/export_site.py
 
 index.json lists the seasons, <season>.json has the schedule with podiums, and
-<season>/<round>.json has one race's predictions and results.
+<season>/<round>.json has one race's predictions and results. retention.json has the
+chances of drivers keeping their seat.
 """
 
 import argparse
@@ -23,6 +24,8 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from f1.helpers.constants import FASTF1_EVENT_TABLE
+from f1.retention.data import load_retention_dataset
+from f1.retention.model import build_retention_page
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +173,7 @@ def export_site(conn: Connection, path: Path = SITE_DATA_PATH) -> None:
     results = [row for query in RESULTS for row in read(query)]
     seasons = build_seasons(races, results, predictions)
     write_site_data(seasons, path)
+    _write(path / "retention.json", build_retention_page(load_retention_dataset(conn)))
     logger.info("Wrote %d races of %d seasons to %s", len(races), len(seasons), path)
 
 
