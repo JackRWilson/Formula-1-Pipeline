@@ -1,5 +1,5 @@
 """F1 ETL: every 12 hours during race weekends, the same steps as src/f1/main.py,
-then predictions for the upcoming rounds.
+then predictions for the upcoming rounds and an update of the website.
 
 The schedule fires every 12 hours all year, but `is_race_weekend` skips the rest of
 the run unless an event is on. Manually triggered runs always go ahead.
@@ -8,6 +8,7 @@ Project code is imported inside the tasks to keep DAG parsing fast.
 """
 
 import logging
+import os
 from contextlib import contextmanager
 from datetime import timedelta
 
@@ -118,10 +119,22 @@ def f1_etl():
         with f1_engine() as engine, engine.connect() as conn:
             predict_upcoming(conn)
 
+    @task
+    def publish_site() -> None:
+        from airflow.sdk.exceptions import AirflowSkipException
+
+        from f1.publish_site import publish_site as publish
+
+        token = os.environ.get("SITE_GITHUB_TOKEN")
+        if not token:
+            raise AirflowSkipException("SITE_GITHUB_TOKEN is not set in .env")
+        with f1_engine() as engine, engine.connect() as conn:
+            publish(conn, token)
+
     migrated = migrate()
     load = transform_and_load()
     is_race_weekend() >> migrated
-    load >> predict()
+    load >> predict() >> publish_site()
     migrated >> [extract_f1_site(), extract_fastf1(), extract_drivers()] >> load
     migrated >> extract_circuits() >> extract_locations() >> load
 

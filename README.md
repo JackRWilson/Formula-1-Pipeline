@@ -144,14 +144,16 @@ python src/f1/export_site.py            # refresh site/data
 python -m http.server 8000 -d site      # then open http://localhost:8000
 ```
 
+It is published at <https://jackrwilson.github.io/Formula-1-Pipeline/> by `.github/workflows/site.yml`, when `site/` changes on `main` and after every Airflow run. Airflow's last task, `publish_site`, exports the data and pushes it to the `site-data` branch, which replaces `site/data` in the published copy. It needs a GitHub fine-grained token for this repository with **Contents: Read and write**, set as `SITE_GITHUB_TOKEN` in `.env`; without one the task is skipped.
+
 ## Airflow and Docker
 
-`dags/f1_etl.py` runs the normalized relational ETL, the same steps as `src/f1/main.py`, then predicts the upcoming rounds:
+`dags/f1_etl.py` runs the normalized relational ETL, the same steps as `src/f1/main.py`, then predicts the upcoming rounds and updates the website:
 
 ```text
 is_race_weekend → migrate → extract_f1_site ───────────────────────┐
                           → extract_fastf1 ────────────────────────┤
-                          → extract_drivers ───────────────────────┼→ transform_and_load → predict
+                          → extract_drivers ───────────────────────┼→ transform_and_load → predict → publish_site
                           → extract_circuits → extract_locations ──┘
 ```
 

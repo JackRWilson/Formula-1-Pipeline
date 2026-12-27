@@ -43,6 +43,7 @@ services:
       FORMULA_ONE_CACHE_DIR: /opt/airflow/cache
       F1_USERNAME: ${F1_USERNAME:-}
       F1_PASSWORD: ${F1_PASSWORD:-}
+      SITE_GITHUB_TOKEN: ${SITE_GITHUB_TOKEN:-}
       AZURE_STORAGE_CONNECTION_STRING: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;"
     command: standalone
     ports:
