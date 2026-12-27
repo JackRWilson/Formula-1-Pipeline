@@ -1377,6 +1377,83 @@ class TransformQualResult:
         qual_df = self._normalize_team_names(qual_df)
         return qual_df
 
+    def add_absent_drivers(
+        self,
+        qual_df: pd.DataFrame,
+        starting_grids: pd.DataFrame,
+        race_results: pd.DataFrame,
+    ) -> pd.DataFrame:
+        """Add drivers who raced but are missing from the F1 site's qualifying page.
+
+        The site leaves out drivers without a classified time. FastF1's laps tell
+        who drove anyway (NC) and who never left the garage (DNS).
+        """
+        columns = [
+            "race_id",
+            "round",
+            "session_type",
+            "driver_name",
+            "driver_code",
+            "constructor_name",
+        ]
+        entrants = pd.concat(
+            [frame[columns] for frame in (starting_grids, race_results)]
+        )
+        entrants["session_type"] = entrants["session_type"].map(
+            {"race": "qualifying", "sprint": "sprint_qualifying"}
+        )
+        entrants = entrants.drop_duplicates(["race_id", "session_type", "driver_code"])
+        known = pd.MultiIndex.from_frame(
+            qual_df[["race_id", "session_type", "driver_code"]]
+        )
+        held = known.droplevel("driver_code").unique()
+        absent = entrants[
+            pd.MultiIndex.from_frame(entrants[["race_id", "session_type"]]).isin(held)
+            & ~pd.MultiIndex.from_frame(
+                entrants[["race_id", "session_type", "driver_code"]]
+            ).isin(known)
+        ].copy()
+        if absent.empty:
+            return qual_df
+
+        laps = [self._count_fastf1_laps(row) for row in absent.itertuples(index=False)]
+        absent["qualifying_laps"] = pd.array(laps, dtype="Int64")
+        absent["qualifying_status"] = np.where(
+            absent["qualifying_laps"].fillna(0) > 0, "NC", "DNS"
+        )
+        logger.info(
+            "Added %d drivers missing from qualifying: %s",
+            len(absent),
+            (absent["race_id"] + " " + absent["driver_code"]).tolist(),
+        )
+        return pd.concat([qual_df, absent.drop(columns="round")], ignore_index=True)
+
+    @staticmethod
+    def _count_fastf1_laps(entrant) -> int | None:
+        """Laps the driver started in this session, or None without FastF1 data."""
+        blobs = list_blobs(get_blob_container_client(RAW_CONTAINER), FASTF1_SOURCE)
+        sessions = {
+            "qualifying": ["qualifying"],
+            "sprint_qualifying": ["sprint-qualifying", "sprint-shootout"],
+        }[entrant.session_type]
+        blobs = blobs[
+            (blobs["year"] == int(entrant.race_id.rpartition("_")[2]))
+            & (blobs["round"] == entrant.round)
+            & blobs["session"].isin(sessions)
+            & (blobs["kind"] == "laps")
+        ]
+        if blobs.empty:
+            return None
+        laps = get_blob(blobs["blob_name"].iloc[0])
+        # FastF1 has its own codes for some drivers, so the name counts too
+        names = laps["DriverName"].map(normalized_key)
+        return int(
+            (
+                laps["Driver"].eq(entrant.driver_code)
+                | names.eq(normalized_key(entrant.driver_name))
+            ).sum()
+        )
+
     def _extract_qual_results(self) -> pd.DataFrame:
         df = load_blobs(
             SESSION_SOURCE,

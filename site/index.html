@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gridcast</title>
+<meta name="description" content="Gridcast: predicted qualifying and race results for every Formula 1 round, with spoilers hidden until you ask.">
+<meta name="theme-color" content="#0b0b11">
+<link rel="icon" type="image/svg+xml" href="mark.svg">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira:wdth,wght@125,700&family=Titillium+Web:wght@400;600;700;900&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/"><img src="mark.svg" alt="" width="28" height="28">Gridcast</a>
+  <nav id="tabs" aria-label="Main"></nav>
+  <details class="settings" id="settings">
+    <summary>Settings</summary>
+    <div class="panel">
+      <label class="switch">
+        <span><b>Show results</b><small>Off keeps podiums and finishing orders hidden.</small></span>
+        <input type="checkbox" role="switch" id="spoilers">
+      </label>
+    </div>
+  </details>
+</header>
+<main id="view" tabindex="-1"><p class="wait">Loading the season…</p></main>
+<footer>
+  <p>Gridcast is an unofficial fan project, not associated with the Formula 1 companies or the FIA. FORMULA 1 and related marks are trademarks of Formula One Licensing BV. Track outlines from <a href="https://github.com/bacinger/f1-circuits">f1-circuits</a> by Tomislav Bacinger (MIT).</p>
+  <p id="updated"></p>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>

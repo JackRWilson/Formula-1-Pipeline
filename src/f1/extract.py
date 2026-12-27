@@ -1,4 +1,6 @@
+import base64
 import html
+import json
 import logging
 import re
 from datetime import date, datetime
@@ -858,10 +860,10 @@ class ExtractFastF1:
         "Round 1", but banner cards have no official name, so they are skipped.
         """
         cards = re.findall(
-            rf'<a\b[^>]*href="[^"]*/racing/{year}/[^"]*"[^>]*>(.*?)</a>', page, re.S
+            rf'(<a\b[^>]*href="[^"]*/racing/{year}/[^"]*"[^>]*>)(.*?)</a>', page, re.S
         )
         events = {}
-        for card in cards:
+        for tag, card in cards:
             card = re.sub(r"<!--.*?-->", "", card, flags=re.S)
             parts = [html.unescape(part).strip() for part in re.split(r"<[^>]+>", card)]
             parts = [part for part in parts if part]
@@ -886,7 +888,7 @@ class ExtractFastF1:
                 "event_name": f"{parts[name_index - 1]} Grand Prix",
                 "official_event_name": parts[name_index],
                 "country": None,
-                "location": None,
+                "location": ExtractFastF1._card_location(tag),
                 "event_date": datetime.strptime(
                     f"{last_day.group(1)} {last_day.group(2)} {year} +0000",
                     "%d %b %Y %z",
@@ -895,6 +897,17 @@ class ExtractFastF1:
                 "f1_api_support": False,
             }
         return list(events.values())
+
+    @staticmethod
+    def _card_location(tag: str) -> str | None:
+        """Track location ("Silverstone") from the card's base64 click-tracking data."""
+        context = re.search(r'data-f1rd-a7s-context="([^"]+)"', tag)
+        if not context:
+            return None
+        try:
+            return json.loads(base64.b64decode(context.group(1))).get("trackName")
+        except ValueError:
+            return None
 
     @classmethod
     def _schedule_records(
