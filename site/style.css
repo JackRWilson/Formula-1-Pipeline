@@ -102,7 +102,7 @@ main:focus { outline: none; }
 .schedule { padding-block: clamp(36px, 6vw, 72px); }
 .head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 16px; margin-bottom: 28px; }
 .head h2 { font-size: clamp(26px, 3.4vw, 42px); }
-.head label { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+.head label { flex: none; display: flex; align-items: center; gap: 10px; font-weight: 700; }
 select { height: 46px; padding-inline: 12px; font-weight: 700; background: var(--tile); border: 1px solid var(--soft); border-radius: 6px; }
 .races { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(12px, 1.6vw, 24px); margin: 0; padding: 0; list-style: none; }
 .race {
@@ -171,10 +171,25 @@ td { padding: 9px 8px; border-bottom: 1px solid var(--line); }
 .chance i { height: 12px; background: var(--red); border-radius: 0 3px 3px 0; min-width: 2px; }
 .hit { color: #4ade80; font-weight: 700; }
 
+/* Retention page */
+.page-title { padding-bottom: clamp(18px, 2.5vw, 32px); }
+.page-title h1 { font-size: clamp(28px, 4.4vw, 56px); margin-bottom: 12px; }
+.retention { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: clamp(28px, 5vw, 80px); align-items: start; }
+.retention .head { flex-wrap: nowrap; margin-bottom: 14px; }
+.retention aside { display: grid; gap: 14px; }
+.retention h2 { font-size: 26px; }
+.retention aside h2:not(:first-child) { margin-top: 18px; }
+.retention h3 { font-size: 17px; margin-top: 10px; }
+.retention .chance { width: 40%; }
+.rates th { width: 34%; border: 0; font-size: 16px; font-weight: 400; color: var(--ink); }
+.rates th, .rates td { padding: 5px 8px 5px 0; border: 0; }
+.rates .num { color: var(--soft); }
+
 footer { background: var(--black); color: var(--soft); padding: 28px max(5vw, 16px); font-size: 14px; display: grid; gap: 4px; }
 
 @media (max-width: 1000px) {
   .which { display: flex; margin-top: 18px; }
+  .retention { grid-template-columns: minmax(0, 1fr); }
   .pair { grid-template-columns: minmax(0, 1fr); }
   .pair[data-show=race] .qualifying, .pair[data-show=qualifying] .race-panel { display: none; }
 }
@@ -191,11 +206,19 @@ footer { background: var(--black); color: var(--soft); padding: 28px max(5vw, 16
   .top { gap: 10px; }
   .brand { font-size: 20px; gap: 8px; }
   .brand img { width: 22px; height: 22px; }
-  #tabs a { padding-inline: 4px; }
+  #tabs a { padding-inline: 8px; }
   .settings summary { padding-inline: 10px; }
   th, td { padding-inline: 6px; }
   .pos { width: 50px; min-width: 50px; font-size: 15px; }
   .chance { width: 1%; }
   .chance i { display: none; }
+  .rates .chance { width: 40%; }
+  .rates .chance i { display: block; }
+  .retention .head { flex-wrap: wrap; }
+}
+/* Only the logo fits next to the tabs; screen readers still get the name */
+@media (max-width: 480px) {
+  .brand img { width: 28px; height: 28px; }
+  .brand span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; } }
