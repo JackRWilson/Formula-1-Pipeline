@@ -12,7 +12,8 @@ def race(round_number: int) -> dict:
         "season": 2026,
         "round": round_number,
         "name": f"Race {round_number}",
-        "date": date(2026, 3, round_number),
+        "start": date(2026, 3, round_number),
+        "date": date(2026, 3, round_number + 2),
         "circuit": "Circuit",
         "city": "City",
         "country": "Country",
@@ -36,6 +37,8 @@ class ExportSiteTests(unittest.TestCase):
     def test_writes_podium_for_finished_races_only(self):
         results = [result(1, "One"), result(2, "Two"), result(3, "Three")]
         results += [result(4, "Four"), result(None, "Out")]
+        for row, fastest in zip(results, (90.0, 91.0, 92.0, 140.0, None)):
+            row["fastest"] = fastest
         prediction = {
             "season": 2026,
             "round": 2,
@@ -65,6 +68,8 @@ class ExportSiteTests(unittest.TestCase):
         self.assertEqual([d["last"] for d in first["podium"]], ["One", "Two", "Three"])
         self.assertFalse(first["has_prediction"])
         self.assertEqual(second["podium"], [])
+        # an upcoming race takes the lap time last seen at its circuit
+        self.assertEqual([first["lap"], second["lap"]], [91.5, 91.5])
         self.assertTrue(second["has_prediction"])
         drivers = detail["predictions"]["race"]["pre_weekend"]
         self.assertEqual(drivers[0]["win"], 0.5)

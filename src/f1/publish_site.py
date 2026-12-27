@@ -8,14 +8,12 @@ main is never touched and the repository doesn't grow. The dispatch event starts
 import base64
 import logging
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 import requests
-from sqlalchemy.engine import Connection
-
-from f1.export_site import export_site
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +28,10 @@ GITIGNORE = """\
 """
 
 
-def publish_site(conn: Connection, token: str) -> None:
+def publish_site(data: Path, token: str) -> None:
+    """Publish the files export_site wrote to `data`."""
     with tempfile.TemporaryDirectory() as folder:
-        export_site(conn, Path(folder))
+        shutil.copytree(data, folder, dirs_exist_ok=True)
         push_folder(Path(folder), f"https://github.com/{REPO}.git", token)
 
     response = requests.post(

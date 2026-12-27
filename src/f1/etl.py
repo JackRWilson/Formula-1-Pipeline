@@ -1,5 +1,7 @@
 import logging
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 
 import pandas as pd
 from sqlalchemy import text
@@ -47,19 +49,27 @@ class ETLProcessor:
     def __init__(self, conn: Connection) -> None:
         self._conn = conn
 
-    def process(self) -> None:
+    def process(
+        self, record: Callable[[str], AbstractContextManager] = nullcontext
+    ) -> None:
+        """Run every step in order, each inside `record(step name)`."""
         started = time.perf_counter()
         logger.info("ETL started")
         logger.info("===== Phase 1/3: extract =====")
         phase_start = time.perf_counter()
-        self.extract_f1_site()
-        self.extract_circuits()
-        self.extract_locations()
-        self.extract_fastf1()
-        self.extract_drivers()
+        for step in (
+            "extract_f1_site",
+            "extract_circuits",
+            "extract_locations",
+            "extract_fastf1",
+            "extract_drivers",
+        ):
+            with record(step):
+                getattr(self, step)()
         logger.info("Extract finished in %.1fs", time.perf_counter() - phase_start)
 
-        self.transform_and_load()
+        with record("transform_and_load"):
+            self.transform_and_load()
         logger.info("ETL complete in %.1fs", time.perf_counter() - started)
 
     # Each step is one Airflow task

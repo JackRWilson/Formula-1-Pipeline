@@ -137,14 +137,15 @@ Over 2019-2026 the `post_qualifying` favourite won 58% of races, against 54% for
 
 ## Website
 
-`site/` is **Gridcast**, a static site (no build step) with the season schedule, each race's predictions and each driver's chance of keeping their seat (`src/f1/retention/`). Results stay hidden until **Show results** is turned on in Settings. It reads JSON files exported from PostgreSQL:
+`site/` is **Gridcast**, a static site (no build step) with the season schedule, each race's predictions, each driver's chance of keeping their seat (`src/f1/retention/`) and the state of this pipeline (`src/f1/pipeline_status.py`). Results stay hidden until **Show results** is turned on in Settings. It reads JSON files exported from PostgreSQL:
 
 ```powershell
-python src/f1/export_site.py            # refresh site/data
+python src/f1/export_site.py            # refresh site/data by hand
 python -m http.server 8000 -d site      # then open http://localhost:8000
+python src/f1/update_tracks.py          # redraw the track outlines, list circuits without one
 ```
 
-It is published at <https://jackrwilson.github.io/Formula-1-Pipeline/> by `.github/workflows/site.yml`, when `site/` changes on `main` and after every Airflow run. Airflow's last task, `publish_site`, exports the data and pushes it to the `site-data` branch, which replaces `site/data` in the published copy. It needs a GitHub fine-grained token for this repository with **Contents: Read and write**, set as `SITE_GITHUB_TOKEN` in `.env`; without one the task is skipped.
+It is published at <https://jackrwilson.github.io/Formula-1-Pipeline/> by `.github/workflows/site.yml`, when `site/` changes on `main` and after every Airflow run. Airflow's last task, `publish_site`, exports the data to `site/data`, so the local site is up to date as well, and pushes it to the `site-data` branch, which replaces `site/data` in the published copy. It needs a GitHub fine-grained token for this repository with **Contents: Read and write**, set as `SITE_GITHUB_TOKEN` in `.env`; without one only the local site is updated. A page that is already open looks for new data every minute and shows it without a reload.
 
 ## Airflow and Docker
 
@@ -157,8 +158,9 @@ is_race_weekend → migrate → extract_f1_site ──────────�
                           → extract_circuits → extract_locations ──┘
 ```
 
-- **Schedule:** 00:00 and 12:00 UTC. `is_race_weekend` reads the FastF1 season calendar and skips the rest of the run unless an event is on, meaning from its first session until 36 hours after the race starts. Manually triggered runs skip that check.
+- **Schedule:** every 3 hours from 00:00 UTC. `is_race_weekend` reads the FastF1 season calendar and skips the ETL unless an event is on, meaning from its first session until 36 hours after the race starts. Manually triggered runs skip that check. Without an event, `publish_status` still updates the website, so its Pipeline page shows that the run took place.
 - **Failures:** each task is retried twice. If any extract still fails, `transform_and_load` does not run. Individual session pages that fail are only marked `failed`, and the next run retries them.
+- **Run history:** each step's start, finish and outcome is stored in `formula_one.pipeline_step`, by `main.py` as well, and shown on the website's Pipeline page. If a step fails, the extra task `publish_status` still updates the website, so the page shows which step it was. Error messages stay in the Airflow logs, because the page is public.
 - **Mid-weekend data:** F1 site pages that are still empty stay `pending` until the race result is published. FastF1 sessions are extracted four hours after they start, so a live session is never saved half-finished. An upcoming race is stored under its event name (`Las Vegas Grand Prix_2026`) until the F1 site publishes its first session, then under the site's name (`Las Vegas_2026`).
 
 Start everything with `docker compose up -d --build`, open <http://localhost:8081>, and unpause `f1_etl`. The generated `admin` password is in the container at `/opt/airflow/simple_auth_manager_passwords.json.generated`. Runs are only triggered while Docker is running, and missed runs are not backfilled. Airflow keeps its run history and login inside the container, so recreating the container resets both.

@@ -53,6 +53,7 @@ services:
       - ./src/f1:/opt/airflow/src/f1:ro
       - ./data:/opt/airflow/data:ro
       - ./sql:/opt/airflow/sql:ro
+      - ./site/data:/opt/airflow/site/data
       - etl_cache:/opt/airflow/cache
 
 volumes:

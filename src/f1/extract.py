@@ -867,9 +867,12 @@ class ExtractFastF1:
             card = re.sub(r"<!--.*?-->", "", card, flags=re.S)
             parts = [html.unescape(part).strip() for part in re.split(r"<[^>]+>", card)]
             parts = [part for part in parts if part]
-            round_match = re.fullmatch(r"round (\d+)", parts[0].lower()) if parts else None
+            round_match = (
+                re.fullmatch(r"round (\d+)", parts[0].lower()) if parts else None
+            )
             name_index = next(
-                (i for i, part in enumerate(parts) if part.startswith("FORMULA 1 ")), None
+                (i for i, part in enumerate(parts) if part.startswith("FORMULA 1 ")),
+                None,
             )
             if (
                 not round_match
@@ -905,9 +908,10 @@ class ExtractFastF1:
         if not context:
             return None
         try:
-            return json.loads(base64.b64decode(context.group(1))).get("trackName")
+            track = json.loads(base64.b64decode(context.group(1))).get("trackName")
         except ValueError:
             return None
+        return "Sakhir" if track == "Bahrain" else track
 
     @classmethod
     def _schedule_records(

@@ -4,6 +4,7 @@
 const TABS = [
   { name: "Schedule", href: "#/" },
   { name: "Retention", href: "#/retention" },
+  { name: "Pipeline", href: "#/pipeline" },
 ];
 
 const TEAM_COLORS = {
@@ -54,35 +55,78 @@ const localDate = (iso) => {
   const [year, month, day] = iso.split("-").map(Number);
   return new Date(year, month - 1, day);
 };
-const showDate = (iso, year = false) =>
-  iso
-    ? localDate(iso).toLocaleDateString("en-GB", {
-        weekday: "short", day: "numeric", month: "long", ...(year && { year: "numeric" }),
-      })
-    : "Date to be confirmed";
+const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+// First practice to race: "6 \u2013 8 MAR" or "27 FEB \u2013 1 MAR"
+const weekend = ({ start, date }, withYear = false) => {
+  if (!date) return `<span class="pill">Date to be confirmed</span>`;
+  const [first, last] = [start, date].map(localDate);
+  const [from, to] = [first, last].map((day) => MONTHS[day.getMonth()]);
+  const days =
+    from === to
+      ? `${first.getDate()} \u2013 ${last.getDate()} ${to}`
+      : `${first.getDate()} ${from} \u2013 ${last.getDate()} ${to}`;
+  return `<span class="pill">${days}${withYear ? ` ${last.getFullYear()}` : ""}</span>`;
+};
+const stillPage = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const today = () => new Date(new Date().setHours(0, 0, 0, 0));
 const place = (race) =>
   race.circuit ? [race.circuit, race.city].filter(Boolean).join(", ") : race.city || "Track to be confirmed";
 
 async function load(path) {
   if (!cache.has(path)) {
-    const response = await fetch(path);
+    const response = await fetch(path, { cache: "no-cache" }); // asks the server whether it changed
     if (!response.ok) throw new Error(`${path}: ${response.status}`);
     cache.set(path, await response.json());
   }
   return cache.get(path);
 }
 
-function trackDrawing(circuit, moving = false) {
+// `lap` makes a dot go round, taking that many seconds
+function trackDrawing(circuit, lap) {
   const track = tracks[circuit];
   if (!track) return "";
-  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const car =
-    moving && !still
-      ? `<circle r="7"><animateMotion dur="14s" repeatCount="indefinite" path="${track.d}"/></circle>`
-      : "";
+  // Moved by drive()
+  const dot = lap && !stillPage() ? `<circle r="7" data-lap="${lap}" style="offset-path:path('${track.d}')"/>` : "";
   return `<svg class="track" viewBox="-9 -9 ${track.w + 18} ${track.h + 18}" aria-hidden="true">
-    <path class="kerb" d="${track.d}"/><path class="road" d="${track.d}"/>${car}</svg>`;
+    <path class="kerb" d="${track.d}"/><path class="road" d="${track.d}"/>${dot}</svg>`;
+}
+
+// When a car would reach each part of the track, as animation steps. Speeds are shares of
+// the top speed and distances shares of the lap: corners limit the speed by how far they
+// turn, then braking takes about 3% of a lap and getting back to top speed about 8%.
+function lapSteps(path) {
+  const count = 300;
+  const length = path.getTotalLength();
+  const points = Array.from({ length: count }, (_, i) => path.getPointAtLength((length * i) / count));
+  // How far the road turns at each point, in degrees
+  const turns = points.map((point, i) => {
+    const [before, after] = [points[(i + count - 1) % count], points[(i + 1) % count]];
+    const [ax, ay, bx, by] = [point.x - before.x, point.y - before.y, after.x - point.x, after.y - point.y];
+    return (Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by)) * 180) / Math.PI;
+  });
+  // A corner is what turns within 3% of a lap: a slight bend (30 degrees) is taken at 75%
+  // of the top speed, a right angle at 35% and a hairpin at 18%
+  const speeds = turns.map((_, i) => {
+    let corner = 0;
+    for (let near = -4; near <= 4; near++) corner += turns[(i + near + count) % count];
+    return 0.15 + 0.85 * Math.exp(-Math.max(0, corner - 12) / 54);
+  });
+  // Twice round, because the end of a lap leads into the next one
+  const [speedUp, brake] = [1 / 0.08 / count, 1 / 0.03 / count];
+  for (let i = 1; i < 2 * count; i++)
+    speeds[i % count] = Math.min(speeds[i % count], Math.sqrt(speeds[(i - 1) % count] ** 2 + speedUp));
+  for (let i = 2 * count - 1; i > 0; i--)
+    speeds[(i - 1) % count] = Math.min(speeds[(i - 1) % count], Math.sqrt(speeds[i % count] ** 2 + brake));
+  const times = [0];
+  for (let i = 0; i < count; i++) times.push(times[i] + 2 / (speeds[i] + speeds[(i + 1) % count]));
+  return times.map((time, i) => ({ offset: Math.min(1, time / times[count]), offsetDistance: `${(100 * i) / count}%` }));
+}
+
+// An <animateMotion> would stand still until the fonts have loaded as well
+function drive() {
+  const dot = view.querySelector("figure circle");
+  if (!dot || dot.getAnimations().length) return;
+  dot.animate(lapSteps(dot.parentNode.querySelector("path")), { duration: dot.dataset.lap * 1000, iterations: Infinity });
 }
 
 function currentSeason() {
@@ -90,58 +134,115 @@ function currentSeason() {
   return started.at(-1) ?? info.seasons[0];
 }
 
-// The front page never names a finisher, whatever the setting
+// A round "i" whose explanation opens on hover, tap or Enter. It is placed under the
+// nearest .titled or .stages element, so it always fits the page
+const hint = (about, text) =>
+  `<button class="info" aria-label="About ${about}" aria-expanded="false"></button><p class="bubble" role="note">${text}</p>`;
+const titled = (heading, text) => `<div class="titled"><h2>${heading}</h2>${hint(heading.toLowerCase(), text)}</div>`;
+function closeBubbles(except) {
+  for (const button of document.querySelectorAll(".info[aria-expanded=true]"))
+    if (button !== except) button.setAttribute("aria-expanded", "false");
+}
+
+const resultsSwitch = (on) =>
+  `<label class="switch"><span>Show results</span><input type="checkbox" role="switch" data-spoilers${on ? " checked" : ""}></label>`;
+
+const podiumList = (podium) =>
+  `<ol class="podium">${podium
+    .map((driver) =>
+      spoilersOn()
+        ? `<li><b>${driver.position}</b><i ${teamStyle(driver.team)}></i><span>${esc(driver.first)} <strong>${esc(driver.last)}</strong></span></li>`
+        : `<li aria-hidden="true"><b>${driver.position}</b><i></i><em style="width:${70 - driver.position * 10}%"></em></li>`,
+    )
+    .join("")}</ol>`;
+
+// The red side of the front page, made of slanted checks like the logo's. They are small
+// at its edge, grow, and turn into plain red further in.
+// `depth(x, y)` is how far a point lies inside the edge; `size` is the height of a check
+function checks(name, width, height, size, depth) {
+  const wide = size * 1.45;
+  const slope = 0.29;
+  const paths = { base: "", check: "" };
+  const check = (x, top, bottom, half) => {
+    const rise = half * slope;
+    return `M${[x - half, top + rise, x + half, top - rise].map((n) => n.toFixed(2)).join(" ")}V${(bottom - rise).toFixed(2)}L${(x - half).toFixed(2)} ${(bottom + rise).toFixed(2)}z`;
+  };
+  const sized = (x, y, scale) => check(x, y - (size / 2) * scale, y + (size / 2) * scale, (wide / 2) * scale);
+  for (let column = 0; column * wide < width; column++) {
+    const x = (column + 0.5) * wide;
+    const solid = [];
+    for (let row = 0; ; row++) {
+      const y = (row + 0.5) * size - x * slope;
+      if (y > height + size) break;
+      const inside = depth(x, y) / size;
+      const even = (row + column) % 2 === 0;
+      // Full size next to the plain red, so that it joins up, else clearly smaller
+      const joined = () =>
+        [[wide, -wide * slope], [-wide, wide * slope], [0, size], [0, -size]].some(([dx, dy]) => depth(x + dx, y + dy) >= size);
+      if (inside >= 1) solid.push(y);
+      else if (even && inside > -2) paths.base += sized(x, y, joined() ? 1 : Math.min(0.72, 0.8 + inside * 0.28));
+      if (!even && inside >= 1 && inside < 5) paths.check += sized(x, y, 1.02 - inside * 0.13);
+    }
+    if (solid.length) paths.base += check(x, solid[0] - size / 2, solid.at(-1) + size / 2, wide / 2);
+  }
+  return `<svg class="checks ${name}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMinYMin slice" aria-hidden="true">
+    <path d="${paths.base}"/><path class="check" d="${paths.check}"/></svg>`;
+}
+// Beside the text the front page is 100 high, and the red hangs below it into the schedule.
+// On upright screens the page is 100 wide, with one drawing for the top edge and one for the bottom
+const CHECKS =
+  checks("side", 300, 125, 3.4, (x, y) => Math.min((x - 50 + 0.45 * y) * 0.91, (Math.min(116, 92 + 0.32 * x) - y) * 0.95)) +
+  checks("below", 100, 150, 3.6, (x, y) => (y - 28.5 + 0.19 * x) * 0.97) +
+  checks("under", 100, 48, 3.6, (x, y) => (24 + 0.17 * x - y) * 0.98);
+
 function hero(season, races, nextOpener) {
   const latest = races.filter((race) => race.podium.length).at(-1);
-  const next = races.find((race) => !race.podium.length);
-  const main = latest || next;
-  const nextLine =
-    latest && next
-      ? `<p>Next: ${esc(next.name)}, ${showDate(next.date)}.</p>`
-      : latest
-        ? `<p>That was the last round of ${season}.${nextOpener ? ` Next: ${esc(nextOpener.name)}, ${showDate(nextOpener.date, true)}.` : ""}</p>`
-        : "";
+  const upcoming = races.find((race) => !race.podium.length);
+  const main = latest || upcoming;
+  const next = latest && (upcoming || nextOpener);
+  const seeResults = spoilersOn()
+    ? `<button class="button results" data-go="#/${season}/${main.round}/results">See results</button>`
+    : '<button class="button" disabled title="Turn on Show results first">See results</button>';
   return `<section class="hero band">
-    <h1>${season}<span>Formula 1 season</span></h1>
-    ${trackDrawing(main.circuit, true)}
+    ${CHECKS}
     <div class="news">
-      <h2>${latest ? "The latest results are in" : "The season starts soon"}</h2>
-      <p>${esc(main.name)}, ${showDate(main.date)}. ${latest ? "No spoilers here: open the race to see what was predicted." : ""}</p>
+      <p class="caps label">Round ${main.round} ${weekend(main, true)}</p>
+      <h1>${esc(main.name)}</h1>
+      <div class="line">
+        <h2>${latest ? "Results Available" : "Season opener"}</h2>
+        ${latest ? resultsSwitch(spoilersOn()) : ""}
+      </div>
       <div class="buttons">
-        <a class="button main" href="#/${season}/${main.round}">See the prediction</a>
+        ${latest ? seeResults : ""}
+        <button class="button main" data-go="#/${season}/${main.round}/predictions">See prediction</button>
         <button class="button" id="to-schedule">All races</button>
       </div>
-      ${nextLine}
+      ${next ? `<p class="next-line"><span>Next up: <b>${esc(next.name)}</b></span> ${weekend(next, !upcoming)}</p>` : ""}
     </div>
+    <figure>${trackDrawing(main.circuit, main.lap || 90)}<figcaption class="caps">${esc(place(main))}</figcaption></figure>
   </section>`;
 }
 
 function raceCard(season, race, isNext) {
   const finished = race.podium.length > 0;
   const past = race.date && localDate(race.date) < today();
-  const state = finished ? "Finished" : past ? "Awaiting results" : isNext ? "Next race" : "Upcoming";
-  const podium = race.podium.map((driver) =>
-    spoilersOn()
-      ? `<li><b>${driver.position}</b><i ${teamStyle(driver.team)}></i><span>${esc(driver.first)} <strong>${esc(driver.last)}</strong></span></li>`
-      : `<li aria-hidden="true"><b>${driver.position}</b><i></i><em style="width:${70 - driver.position * 10}%"></em></li>`,
-  );
-  // Not an <a>: browsers show a link's address in the corner on hover
-  return `<li><div class="race${isNext ? " next" : ""}" role="link" tabindex="0" data-go="#/${season}/${race.round}">
-    <span class="row"><span class="caps">Round ${race.round}</span><span class="${finished ? "pill" : "state"}">${state}</span></span>
+  const state = past ? "Awaiting results" : isNext ? "Next race" : "Upcoming";
+  return `<li><div class="race${isNext ? " next" : ""}${finished ? " finished" : ""}" role="link" tabindex="0" data-go="#/${season}/${race.round}">
+    <span class="row"><span class="caps label">Round ${race.round}</span>${finished ? '<span class="pill done">Finished</span>' : `<span class="pill">${state}</span>`}</span>
     <h3>${esc(race.name)}</h3>
     <p class="where caps">${esc(place(race))}</p>
-    <p class="date">${showDate(race.date)}</p>
+    <p class="date">${weekend(race)}</p>
     ${trackDrawing(race.circuit)}
-    ${finished ? `<ol class="podium">${podium.join("")}</ol>` : ""}
+    ${finished ? podiumList(race.podium) : ""}
   </div></li>`;
 }
 
 const seasonPicker = (seasons, year, path) =>
   `<label for="year">Season
     <select id="year" data-path="${path}">${[...seasons]
-      .reverse()
-      .map((y) => `<option${y === year ? " selected" : ""}>${y}</option>`)
-      .join("")}</select>
+    .reverse()
+    .map((y) => `<option${y === year ? " selected" : ""}>${y}</option>`)
+    .join("")}</select>
   </label>`;
 
 async function showSchedule(year) {
@@ -154,9 +255,9 @@ async function showSchedule(year) {
   const next = races.find((race) => !race.podium.length);
   document.title = `Gridcast ${year}`;
   return `${hero(front, frontRaces, following[0])}
-    <section class="schedule band" id="schedule">
-      <div class="head">
-        <h2>${year} schedule</h2>
+    <section class="schedule band">
+      <div class="head" id="schedule">
+        <h2>${year} Schedule</h2>
         ${seasonPicker(info.seasons, year, "#/")}
       </div>
       <ol class="races">${races.map((race) => raceCard(year, race, race === next)).join("")}</ol>
@@ -219,7 +320,7 @@ function resultsTab(race, shown) {
     return `<div class="hidden-note"><h2>No results yet</h2><p>They appear here once the sessions have been run.</p></div>`;
   if (!shown)
     return `<div class="hidden-note"><h2>Results are hidden</h2>
-      <p>Turn on Show results in Settings to see them everywhere, or open just this race.</p>
+      <p>Show them for this race, or for every race in Settings.</p>
       <button class="button" id="reveal">Show results for this race</button></div>`;
   const session = sessions.includes(choice.result) ? choice.result : sessions.at(-1);
   const options = sessions.map(
@@ -238,6 +339,7 @@ function predictionsTab(race, shown) {
   // The after-qualifying prediction gives the grid away: start one step earlier
   const safe = available.filter((name) => shown || name !== "post_qualifying");
   const stage = available.includes(choice.stage) ? choice.stage : safe.at(-1) || available.at(-1);
+  choice.stage = stage; // so that turning results on or off doesn't switch it
   const stages = Object.keys(STAGES).map(
     (name) =>
       `<button data-stage="${name}" aria-pressed="${name === stage}"${available.includes(name) ? "" : " disabled"}>${STAGES[name][0]}</button>`,
@@ -253,8 +355,9 @@ function predictionsTab(race, shown) {
   const made = race.is_backtest
     ? " Worked out after the season, from data available before each session."
     : "";
-  return `<div class="choices" role="group" aria-label="Predicted">${stages.join("")}</div>
-    <p class="note">${STAGES[stage][1]}${made}</p>
+  const hasResults = ["qualifying", "race"].some((name) => race.results[name]?.length);
+  return `<div class="stages"><div class="choices" role="group" aria-label="Predicted">${stages.join("")}</div>${hint("this prediction", STAGES[stage][1] + made)}
+      ${hasResults ? resultsSwitch(shown) : ""}</div>
     <div class="choices which" role="group" aria-label="Session">${["qualifying", "race"]
       .map((name) => `<button data-session="${name}" aria-pressed="${name === show}">${SESSIONS[name]}</button>`)
       .join("")}</div>
@@ -264,14 +367,14 @@ function predictionsTab(race, shown) {
     </div>`;
 }
 
-async function showRace(year, round) {
+async function showRace(year, round, wantedTab) {
   const race = await load(`data/${year}/${round}.json`);
   const key = `${year}/${round}`;
   if (choice.key !== key)
     Object.assign(choice, { key, tab: null, session: null, stage: null, result: null });
   const shown = spoilersOn() || revealed.has(key);
   const predicted = Object.keys(race.predictions).length > 0;
-  const tab = choice.tab || (predicted ? "predictions" : "results");
+  const tab = choice.tab || wantedTab || (predicted ? "predictions" : "results");
   document.title = `Gridcast ${year}`;
   const tabs = ["results", "predictions"].map(
     (name) =>
@@ -280,9 +383,9 @@ async function showRace(year, round) {
   return `<section class="race-head band">
       <button class="back" data-go="#/${year}"><svg viewBox="0 0 9 14" aria-hidden="true"><path d="M7.5 1.5 2 7l5.5 5.5"/></svg>Schedule</button>
       <div class="race-title"><div>
-        <b class="caps">Round ${race.round}</b>
+        <b class="caps label">Round ${race.round}</b>
         <h1>${esc(race.name)}</h1>
-        <p class="caps">${esc(place(race))}</p><p>${showDate(race.date, true)}</p></div>
+        <p class="caps">${esc(place(race))}</p><p class="when">${weekend(race, true)}</p></div>
       ${trackDrawing(race.circuit)}</div>
       <div class="race-tabs" role="group" aria-label="Race">${tabs.join("")}</div>
     </section>
@@ -335,72 +438,229 @@ async function showRetention(wanted) {
     </div></section>
     <section class="race-body band retention">
       <div>
-        <div class="head"><p class="note">${note}</p>${seasonPicker(years, year, "#/retention/")}</div>
+        <div class="head">${titled("Drivers", note)}${seasonPicker(years, year, "#/retention/")}</div>
         ${retentionTable(drivers)}
       </div>
       <aside>
-        <h2>Who tends to stay</h2>
-        <p class="note">Share of drivers who kept their seat, ${years[0]} to ${years.at(-1) - 1}.</p>
+        ${titled("Who tends to stay", `Share of drivers who kept their seat, ${years[0]} to ${years.at(-1) - 1}. A renamed team counts as the same team. Drivers with fewer than five races in a season are left out.`)}
         ${groups.map(stayRates).join("")}
-        <h2>How good are the predictions?</h2>
-        <p class="note">Since ${record.since} they were right for ${record.correct} of ${record.drivers} drivers. Always guessing that a driver stays gets ${record.stayed}, so read them as a ranking of who is most at risk.</p>
-        <p class="note">A renamed team counts as the same team. Drivers with fewer than five races in a season are left out.</p>
+        ${titled("Prediction record", `Always guessing that a driver stays would get ${record.stayed} right, so read the chances as a ranking of who is most at risk.`)}
+        <p>Right for <b>${record.correct} of ${record.drivers}</b> drivers since ${record.since}.</p>
       </aside>
     </section>`;
 }
 
+const STEPS = {
+  is_race_weekend: "Check the race calendar",
+  migrate: "Prepare the database",
+  extract_f1_site: "Read the Formula 1 website",
+  extract_fastf1: "Read FastF1 timing data",
+  extract_drivers: "Read driver details",
+  extract_circuits: "Read circuits",
+  extract_locations: "Find circuit locations",
+  transform_and_load: "Load the database",
+  predict: "Predict upcoming races",
+};
+const STATUSES = { success: "Finished", failed: "Failed", running: "Not finished" };
+const HOUR = 3600e3;
+
+const moment = (time) =>
+  time
+    ? new Date(time).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+    : "Not recorded yet";
+function fromNow(time) {
+  const minutes = (new Date(time) - Date.now()) / 60e3;
+  const [amount, unit] =
+    Math.abs(minutes) < 60 ? [minutes, "minute"] : Math.abs(minutes) < 48 * 60 ? [minutes / 60, "hour"] : [minutes / 1440, "day"];
+  return new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(Math.round(amount), unit);
+}
+function duration({ started_at: start, finished_at: end }) {
+  if (!end) return "";
+  const seconds = Math.round((new Date(end) - new Date(start)) / 1000);
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+// The times inside a race weekend at which Airflow starts a run
+function runTimes({ start, end }, hours) {
+  const times = [];
+  const day = new Date(start);
+  day.setUTCHours(0, 0, 0, 0);
+  for (; day <= new Date(end); day.setUTCDate(day.getUTCDate() + 1))
+    for (const hour of hours) {
+      const time = day.getTime() + hour * HOUR;
+      if (time >= new Date(start) && time <= new Date(end)) times.push(time);
+    }
+  return times;
+}
+
+const state = (status) => `<span class="state ${status}">${STATUSES[status]}</span>`;
+const fact = (label, value, more = "") =>
+  `<div class="fact"><dt>${label}</dt><dd><b>${value}</b>${more ? `<span>${more}</span>` : ""}</dd></div>`;
+
+async function showPipeline() {
+  const page = await load("data/pipeline.json");
+  const { runs, windows, sources, stored, last_load: lastLoad, latest_race: latest } = page;
+  const [last] = runs;
+  // Set if the newest run only looked at the calendar
+  const check = page.last_check && !(new Date(page.last_check.started_at) < new Date(last?.started_at)) ? page.last_check : null;
+  const newest = check ?? last;
+  const judged = check && check.status !== "success" ? check : last;
+  const planned = windows.flatMap((event) => runTimes(event, page.run_hours_utc).map((time) => ({ time, event })));
+  const next = planned.find(({ time }) => time > Date.now());
+  // Give a run two hours to finish and reach the site
+  const missed = planned
+    .filter(({ time }) => time > new Date(newest?.started_at ?? info.generated) && time < Date.now() - 2 * HOUR)
+    .at(-1);
+  const failed = judged?.steps.filter((step) => step.status !== "success").map((step) => STEPS[step.step] ?? step.step);
+  const [health, detail] = missed
+    ? ["Run missed", `Nothing has arrived from the run due ${moment(missed.time)}. Docker may not have been running.`]
+    : !judged
+      ? ["No runs yet", "The first run will appear here once it has finished."]
+      : judged.status === "success"
+        ? ["Working", "The last run finished without errors."]
+        : ["Needs attention", `The last run stopped at: ${esc(failed.join(", "))}.`];
+  const mark = missed || (judged && judged.status !== "success") ? "failed" : judged ? "success" : "";
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone.replaceAll("_", " ");
+  document.title = "Gridcast Pipeline";
+  return `<section class="race-head band"><div class="page-title">
+      <h1>Pipeline</h1>
+      <p>How this site gets its data, and when it updates next.</p>
+    </div></section>
+    <section class="race-body band">
+      <dl class="facts">
+        <div class="fact ${mark}"><dt>Status</dt><dd><b>${health}</b><span>${detail}</span></dd></div>
+        ${fact("Last load", moment(lastLoad), lastLoad ? `${fromNow(lastLoad)}, into the database` : "Loads are recorded from the next run on")}
+        ${fact("Last run", moment(newest?.due_at ?? newest?.started_at), newest ? `Started ${fromNow(newest.started_at)}, ${newest.type === "manual" ? "by hand" : "on schedule"}${check?.status === "success" ? ". No race weekend, so there was nothing to load" : ""}` : "")}
+        ${next ? fact("Next scheduled run", moment(next.time), `${fromNow(next.time)}, ${esc(next.event.name)}${next.event.confirmed ? "" : " (estimate)"}`) : fact("Next scheduled run", "Not known yet", "Waiting for the next calendar")}
+      </dl>
+      <div class="pipeline">
+        <div>
+          <h2>Latest full run</h2>
+          ${last
+      ? `<table><thead><tr><th>Step</th><th>Result</th><th class="num">Took</th></tr></thead><tbody>${last.steps
+        .map((step) => `<tr><td>${esc(STEPS[step.step] ?? step.step)}</td><td>${state(step.status)}</td><td class="num">${duration(step)}</td></tr>`)
+        .join("")}</tbody></table>`
+      : '<p class="note">No run has been recorded yet.</p>'
+    }
+          <h2>Recent full runs</h2>
+          ${last
+      ? `<table><thead><tr><th>Started</th><th>Type</th><th>Result</th><th class="num">Took</th></tr></thead><tbody>${runs
+        .map((run) => `<tr><td>${moment(run.started_at)}</td><td>${run.type === "manual" ? "By hand" : "Scheduled"}</td><td>${state(run.status)}</td><td class="num">${duration(run)}</td></tr>`)
+        .join("")}</tbody></table>`
+      : '<p class="note">The last ten runs will be listed here.</p>'
+    }
+        </div>
+        <aside>
+          ${titled("Schedule", "A race weekend counts from its first session until 36 hours after the race starts. Runs need Docker to be running, and missed ones are not made up later. Until the session times are published, the first run is an estimate.")}
+          <p class="note">Every ${24 / page.run_hours_utc.length} hours on race weekends, starting at 00:00 UTC.</p>
+          <table><thead><tr><th>Weekend</th><th class="num">First run</th></tr></thead><tbody>${windows
+      .slice(0, 4)
+      .map((event) => `<tr><td>${esc(event.name)}</td><td class="num">${moment(runTimes(event, page.run_hours_utc)[0])}</td></tr>`)
+      .join("")}</tbody></table>
+          <h2>Sources</h2>
+          <table><thead><tr><th>Source</th><th class="num">Saved</th><th class="num">Waiting</th><th class="num">Failed</th></tr></thead><tbody>${sources
+      .map(
+        ({ name, unit, counts, last_read: read }) =>
+          `<tr><td>${esc(name)}<small>Last new data ${moment(read)}</small></td><td class="num">${(counts.success ?? 0).toLocaleString("en")} ${esc(unit)}</td><td class="num">${counts.pending ?? 0}</td><td class="num">${counts.failed ?? 0}</td></tr>`,
+      )
+      .join("")}</tbody></table>
+          <h2>In the database</h2>
+          <table class="rates"><tbody>
+            ${latest ? `<tr><th scope="row">Latest race</th><td class="num">${esc(latest.name)} ${latest.season}</td></tr>` : ""}
+            <tr><th scope="row">Latest predictions</th><td class="num">${moment(page.last_prediction)}</td></tr>
+            ${Object.entries(stored)
+      .map(([name, count]) => `<tr><th scope="row">${esc(name)}</th><td class="num">${count.toLocaleString("en")}</td></tr>`)
+      .join("")}
+          </tbody></table>
+        </aside>
+      </div>
+      <p class="note">Site data written ${moment(info.generated)}. Times are in your time zone (${esc(zone)}).</p>
+    </section>`;
+}
+
+// Replacing the front page's track would restart its lap, so keep it if it is the same
+function show(html) {
+  const page = document.createElement("template");
+  page.innerHTML = html;
+  const [old, fresh] = [view, page.content].map((root) => root.querySelector("figure path"));
+  if (!old || old.getAttribute("d") !== fresh?.getAttribute("d")) return view.replaceChildren(page.content);
+  for (const part of [".news", ".schedule"])
+    view.querySelector(part).replaceWith(page.content.querySelector(part));
+}
+
+// Fade from one page to the next, in browsers that can
+async function fade(change) {
+  if (!document.startViewTransition || stillPage()) return change();
+  const transition = document.startViewTransition(change);
+  transition.ready.catch(() => { }); // skipped: the tab is hidden or a newer page was opened
+  await transition.updateCallbackDone;
+}
+
 let drawing = 0;
-async function draw() {
+// `arrive` is given when another page is opened, and scrolls to the right place on it
+async function draw(arrive) {
   const turn = ++drawing;
   const parts = location.hash.replace(/^#\/?/, "").split("/");
-  const retention = parts[0] === "retention";
   const [year, round] = parts.map(Number);
   let html;
   try {
     tracks ??= await load("tracks.json");
     info ??= await load("data/index.json");
     const season = info.seasons.includes(year) ? year : currentSeason();
-    if (retention) html = await showRetention(round);
-    else html = round ? await showRace(season, round) : await showSchedule(season);
+    if (parts[0] === "retention") html = await showRetention(round);
+    else if (parts[0] === "pipeline") html = await showPipeline();
+    else html = round ? await showRace(season, round, ["results", "predictions"].find((name) => name === parts[2])) : await showSchedule(season);
   } catch (error) {
     console.error(error);
-    html = `<p class="wait">This page could not be loaded. <a href="#/">Back to the schedule</a></p>`;
+    html = `<p class="wait">This page could not be loaded. <span class="link" role="link" tabindex="0" data-go="#/">Back to the schedule</span></p>`;
   }
   if (turn !== drawing) return; // a newer page was opened meanwhile
-  view.innerHTML = html;
+  const update = () => {
+    show(html);
+    drive();
+    drawFrame(parts[0]);
+    arrive?.();
+  };
+  await (arrive ? fade(update) : update());
+}
+
+// The parts around the page: tabs, setting and footer
+function drawFrame(page) {
+  const current = TABS.find((tab) => tab.href === `#/${page}`) ?? TABS[0];
   spoilerSwitch.checked = spoilersOn();
   document.getElementById("tabs").innerHTML = TABS.map(
-    (tab) => `<a href="${tab.href}"${(tab.name === "Retention") === retention ? ' aria-current="page"' : ""}>${tab.name}</a>`,
+    (tab) => `<button data-go="${tab.href}"${tab === current ? ' aria-current="page"' : ""}>${tab.name}</button>`,
   ).join("");
   if (info)
     document.getElementById("updated").textContent =
       `Data updated ${new Date(info.generated).toLocaleDateString("en-GB", { dateStyle: "long" })}.`;
 }
 
-const toSchedule = () => document.getElementById("schedule")?.scrollIntoView();
+const toSchedule = (behavior) => document.getElementById("schedule")?.scrollIntoView({ behavior });
 
 // A redraw replaces the control that was used, so hand keyboard focus to its successor
 async function redraw(focus) {
   await draw();
-  view.querySelector(focus)?.focus({ preventScroll: true });
+  if (focus) view.querySelector(focus)?.focus({ preventScroll: true });
 }
 
+// Links are data-go attributes: browsers show the address of an <a> in the corner on hover
 function follow(event) {
-  const target = event.target.closest("[data-go]");
-  if (!target) return false;
-  if (event.ctrlKey || event.metaKey || event.button === 1) open(target.dataset.go);
-  else location.hash = target.dataset.go;
-  return true;
+  const go = event.target.closest("[data-go]")?.dataset.go;
+  if (!go) return;
+  if (!go.startsWith("#") || event.ctrlKey || event.metaKey || event.button === 1) open(go, "_blank", "noopener");
+  else if (go === location.hash) scrollTo(0, 0);
+  else location.hash = go;
 }
-view.addEventListener("auxclick", (event) => event.button === 1 && follow(event));
-view.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && event.target.matches(".race")) follow(event);
+document.addEventListener("click", follow);
+document.addEventListener("auxclick", (event) => event.button === 1 && follow(event));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.target.matches("[role=link]")) follow(event);
 });
 view.addEventListener("click", (event) => {
-  if (follow(event)) return;
-  const button = event.target.closest("button");
+  const button = event.target.closest("button:not([data-go], .info)");
   if (!button) return;
-  if (button.id === "to-schedule") return toSchedule();
+  if (button.id === "to-schedule") return toSchedule("smooth");
   if (button.id === "reveal") revealed.add(choice.key);
   if (button.id === "hide") revealed.delete(choice.key);
   for (const name of ["tab", "session", "stage"])
@@ -411,30 +671,65 @@ view.addEventListener("click", (event) => {
   redraw(button.id === "reveal" ? "#session" : "#reveal");
 });
 view.addEventListener("change", (event) => {
+  if (event.target.matches("[data-spoilers]")) {
+    setSpoilers(event.target.checked);
+    redraw("[data-spoilers]");
+  }
   if (event.target.id === "year") location.hash = event.target.dataset.path + event.target.value;
   if (event.target.id === "session") {
     choice.result = event.target.value;
     redraw("#session");
   }
 });
-spoilerSwitch.addEventListener("change", () => {
-  localStorage.setItem("showResults", spoilerSwitch.checked ? "yes" : "no");
+function setSpoilers(on) {
+  localStorage.setItem("showResults", on ? "yes" : "no");
   revealed.clear();
+}
+spoilerSwitch.addEventListener("change", () => {
+  setSpoilers(spoilerSwitch.checked);
   draw();
 });
 document.addEventListener("click", (event) => {
+  const about = event.target.closest(".info");
+  closeBubbles(about);
+  about?.setAttribute("aria-expanded", about.getAttribute("aria-expanded") !== "true");
   if (!settings.contains(event.target)) settings.open = false;
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") settings.open = false;
+  if (event.key !== "Escape") return;
+  settings.open = false;
+  closeBubbles();
 });
-window.addEventListener("hashchange", async (event) => {
-  await draw();
+window.addEventListener("hashchange", (event) => {
+  choice.key = null; // a link may ask for another tab than the one last open
+  draw(() => arriveFrom(event.oldURL));
+});
+function arriveFrom(oldURL) {
   // "#/2025" is the schedule: go back to the race just left, else to the top of the list
   if (!/^#\/\d{4}$/.test(location.hash)) return scrollTo({ top: 0, behavior: "instant" });
-  const left = view.querySelector(`[data-go="${new URL(event.oldURL).hash}"]`);
-  if (!left) return toSchedule();
+  const race = new URL(oldURL).hash.split("/").slice(0, 3).join("/");
+  const left = view.querySelector(`[data-go="${race}"]`);
+  if (!left) return toSchedule("instant");
   left.scrollIntoView({ block: "center", behavior: "instant" });
   left.focus({ preventScroll: true });
-});
+}
+
+// Show new data on a page that is already open. index.json is written last, so once it
+// has changed the other files have too
+async function refresh() {
+  if (document.hidden) return;
+  try {
+    const response = await fetch("data/index.json", { cache: "no-cache" });
+    if (!response.ok) return;
+    const { generated } = await response.json();
+    if (generated === info?.generated) return;
+  } catch {
+    return; // offline: try again next time
+  }
+  cache.clear();
+  info = undefined;
+  await redraw(document.activeElement?.id ? `#${document.activeElement.id}` : null);
+}
+setInterval(refresh, 60e3);
+document.addEventListener("visibilitychange", refresh);
 draw();

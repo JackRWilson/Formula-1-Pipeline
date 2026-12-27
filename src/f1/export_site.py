@@ -4,7 +4,7 @@
 
 index.json lists the seasons, <season>.json has the schedule with podiums, and
 <season>/<round>.json has one race's predictions and results. retention.json has the
-chances of drivers keeping their seat.
+chances of drivers keeping their seat and pipeline.json the state of the pipeline.
 """
 
 import argparse
@@ -13,8 +13,9 @@ import logging
 import shutil
 import sys
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from pathlib import Path
+from statistics import median
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -23,7 +24,8 @@ SRC_ROOT = Path(__file__).resolve().parents[1]
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from f1.helpers.constants import FASTF1_EVENT_TABLE
+from f1.helpers.constants import FASTF1_EVENT_TABLE, FASTF1_SESSION_TABLE
+from f1.pipeline_status import build_pipeline_page
 from f1.retention.data import load_retention_dataset
 from f1.retention.model import build_retention_page
 
@@ -35,15 +37,28 @@ SITE_DATA_PATH = SRC_ROOT.parent / "site" / "data"
 # Rounds read from the F1 site's calendar have no format and a plain country name
 # ("Australia Grand Prix"), so they also take over that race's name.
 RACES = f"""
-    with events as (
+    with session_days as (
+        -- the timezone is text such as UTC+11:00, or just UTC
+        select season_year, round_number,
+            min(session_start_utc at time zone 'utc' + coalesce(
+                nullif(replace(session_timezone, 'UTC', ''), ''), '0')::interval
+            )::date as first_day
+        from {FASTF1_SESSION_TABLE}
+        group by season_year, round_number
+    ),
+    events as (
         select e.season_year as season, e.round_number as round, e.event_name as name,
             e.event_format, e.location, r.circuit_id,
-            coalesce(r.race_date, (e.event_date at time zone 'utc')::date) as date
+            coalesce(r.race_date, (e.event_date at time zone 'utc')::date) as date,
+            s.first_day
         from {FASTF1_EVENT_TABLE} e
+        left join session_days s using (season_year, round_number)
         left join formula_one.race r
             on r.season_year = e.season_year and r.round = e.round_number
     )
     select e.season, e.round, e.date,
+        -- session times come later than the calendar: assume the usual three days
+        coalesce(e.first_day, e.date - 2) as start,
         case when e.event_format is null then coalesce(last_race.name, e.name)
             else e.name end as name,
         c.circuit_name as circuit,
@@ -79,15 +94,19 @@ RESULTS = [
             "race_result",
             "finish_position",
             "x.result_status",
-            "x.starting_position as grid, x.laps_completed as laps, "
-            "x.fastest_lap_seconds::float as fastest, x.points::float as points",
+            (
+                "x.starting_position as grid, x.laps_completed as laps, "
+                "x.fastest_lap_seconds::float as fastest, x.points::float as points"
+            ),
         ),
         (
             "qualifying_result",
             "qualifying_position",
             "x.qualifying_status",
-            "x.q1_seconds::float as q1, x.q2_seconds::float as q2, "
-            "x.q3_seconds::float as q3",
+            (
+                "x.q1_seconds::float as q1, x.q2_seconds::float as q2, "
+                "x.q3_seconds::float as q3"
+            ),
         ),
         (
             "practice_result",
@@ -137,7 +156,10 @@ def build_seasons(
         seasons[race["season"]].append(
             {
                 **race,
-                "date": race["date"].isoformat() if race["date"] else None,
+                **{
+                    day: race[day].isoformat() if race[day] else None
+                    for day in ("start", "date")
+                },
                 "results": by_race[key],
                 "predictions": predicted[key],
                 "is_backtest": key in backtests,
@@ -147,22 +169,30 @@ def build_seasons(
 
 
 def write_site_data(seasons: dict[int, list[dict]], path: Path) -> None:
-    for season, races in seasons.items():
+    laps: dict[str, float] = {}  # the latest typical lap time at each circuit
+    for season, races in sorted(seasons.items()):
         # Rounds can disappear from a calendar, so rebuild the season's folder
         shutil.rmtree(path / str(season), ignore_errors=True)
         schedule = []
         for race in races:
             _write(path / str(season) / f"{race['round']}.json", race)
-            card = {k: race[k] for k in ("round", "name", "date", "circuit", "city")}
+            shown = ("round", "name", "start", "date", "circuit", "city")
+            card = {k: race[k] for k in shown}
             card["podium"] = [
                 {k: row[k] for k in ("position", "first", "last", "team")}
                 for row in race["results"].get("race", [])[:3]
             ]
+            fastest = [
+                row["fastest"]
+                for row in race["results"].get("race", [])
+                if row.get("fastest")
+            ]
+            if fastest:
+                laps[race["circuit"]] = round(median(fastest), 1)
+            card["lap"] = laps.get(race["circuit"])
             card["has_prediction"] = bool(race["predictions"])
             schedule.append(card)
         _write(path / f"{season}.json", schedule)
-    generated = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    _write(path / "index.json", {"seasons": sorted(seasons), "generated": generated})
 
 
 def export_site(conn: Connection, path: Path = SITE_DATA_PATH) -> None:
@@ -174,13 +204,21 @@ def export_site(conn: Connection, path: Path = SITE_DATA_PATH) -> None:
     seasons = build_seasons(races, results, predictions)
     write_site_data(seasons, path)
     _write(path / "retention.json", build_retention_page(load_retention_dataset(conn)))
+    _write(path / "pipeline.json", build_pipeline_page(conn, races))
+    generated = datetime.now(UTC).isoformat(timespec="seconds")
+    _write(path / "index.json", {"seasons": sorted(seasons), "generated": generated})
     logger.info("Wrote %d races of %d seasons to %s", len(races), len(seasons), path)
 
 
 def _write(path: Path, content: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        json.dumps(content, ensure_ascii=False, separators=(",", ":")),
+        json.dumps(
+            content,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            default=datetime.isoformat,
+        ),
         encoding="utf-8",
     )
 
