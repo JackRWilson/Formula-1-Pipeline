@@ -16,7 +16,12 @@ FEATURES = [
     "races",
 ]
 FIRST_PREDICTED = 2020
-CONTRACT_COLUMNS = ["contract_until", "contract_confirmed", "contract_note"]
+CONTRACT_COLUMNS = [
+    "contract_until",
+    "contract_confirmed",
+    "contract_note",
+    "contract_source",
+]
 
 GROUPS = {
     "Championship position": (

@@ -124,6 +124,7 @@ The schema is managed with Alembic. Revisions live in `src/f1/migrations/version
 | `features.py` | One row per driver and round: recent driver and team form, practice pace, sprint results and grid. Only uses what is known before the predicted session. |
 | `model.py` | Two ridge regressions, then 10,000 simulated sessions for win, podium, top-10 and per-position probabilities. After qualifying, win chances are averaged with a model trained only on who wins. |
 | `incidents.py` | Expected yellow flags per session, and how often red flags, safety cars and first-lap retirements happen. Worked out while exporting the website, not stored. |
+| `accuracy.py` | Compares past predictions with the results. Worked out while exporting the website, not stored. |
 | `run.py` | Stores predictions for upcoming rounds, or replays past rounds to score the model. |
 
 Each round is predicted in up to three stages, depending on the data available: `pre_weekend`, `post_practice` and `post_qualifying` (race only). Results go to `formula_one.prediction`, keyed by season and round. Once a session has a result its predictions are no longer updated, so they can be shown next to it. `is_backtest` marks predictions made afterwards by a replay.
@@ -142,7 +143,7 @@ The chance of retiring comes from a logistic regression on the grid position and
 
 ## Website
 
-`site/` is **Gridcast**, a static site (no build step) with the season schedule, each race's predictions, each driver's chance of keeping their seat (`src/f1/retention/`) and the state of this pipeline (`src/f1/pipeline_status.py`). Results stay hidden until **Show results** is turned on in Settings. It reads JSON files exported from PostgreSQL:
+`site/` is **Gridcast**, a static site (no build step) with the season schedule, each race's predictions, how often the predictions were right (`src/f1/predictions/accuracy.py`), each driver's chance of keeping their seat (`src/f1/retention/`) and the state of this pipeline (`src/f1/pipeline_status.py`). Results stay hidden until **Show results** is turned on in Settings. It reads JSON files exported from PostgreSQL:
 
 ```powershell
 python src/f1/export_site.py            # write site/data (not in Git)
@@ -152,7 +153,13 @@ python src/f1/update_tracks.py          # redraw the track outlines, list circui
 
 It is published at <https://jackrwilson.github.io/Formula-1-Pipeline/> by `.github/workflows/site.yml`, when `site/` changes on `main` and after every Airflow run. Airflow's last task, `publish_site`, exports the data to `site/data`, so the local site is up to date as well, and pushes it to the `site-data` branch, which replaces `site/data` in the published copy. It needs a GitHub fine-grained token for this repository with **Contents: Read and write**, set as `SITE_GITHUB_TOKEN` in `.env`; without one only the local site is updated. A page that is already open looks for new data every minute and shows it without a reload.
 
-Contract end dates on the Retention page come from `data/reference/driver_contracts.csv`, which is kept by hand because no dataset has them. The 2026 rows come from Motorsport.com, PlanetF1 and The Race (October and November 2026). `confirmed` is `yes` if the team announced the end date. Add rows for a new season with the same driver names as in the database; the model does not use them.
+Contract end dates on the Retention page come from `data/reference/driver_contracts.csv`, which is kept by hand because no dataset has them. `source` is the article each date comes from. The 2026 rows were checked against three articles, which are worth reading again before an update:
+
+- [Motorsport.com](http://motorsport.com/f1/news/f1-driver-contracts-how-long-is-each-driver-tied-down-for/10850679/) (13 November 2026), used for every date except Ocon's
+- [PlanetF1](https://www.planetf1.com/news/f1-2026-driver-contract-statuses) (26 November 2026), which marks options and unknown end dates
+- [The Race](https://www.the-race.com/formula-1/f1-driver-contracts-when-do-they-expire.md) (28 October 2026)
+
+They disagree on Leclerc (2028, 2030 or later), and on Lawson and Lindblad (2027 or 2026). `confirmed` is `yes` if the team announced the end date. Add rows for a new season with the same driver names as in the database; the model does not use them.
 
 ## Airflow and Docker
 

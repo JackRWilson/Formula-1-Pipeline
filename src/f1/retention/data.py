@@ -82,7 +82,11 @@ def add_contracts(data: pd.DataFrame, path: Path = CONTRACTS_PATH) -> pd.DataFra
         logger.warning("Contracts of unknown drivers: %s", ", ".join(unknown))
     return data.merge(
         contracts.rename(
-            columns={"confirmed": "contract_confirmed", "note": "contract_note"}
+            columns={
+                "confirmed": "contract_confirmed",
+                "note": "contract_note",
+                "source": "contract_source",
+            }
         ),
         on=names,
         how="left",
