@@ -3,7 +3,7 @@ import html
 import json
 import logging
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone, UTC
 
 import fastf1
 import pandas as pd
@@ -41,11 +41,14 @@ from f1.helpers.constants import (
     FASTF1_READY_HOURS,
     FASTF1_SESSION_TABLE,
     FASTF1_START_YEAR,
+    FORECAST_DAYS,
+    FORECAST_TABLE,
     JOLPI_DRIVER_COLUMNS,
     JOLPI_DRIVERS_BLOB_PREFIX,
     JOLPI_DRIVERS_SOURCE,
     JOLPI_DRIVERS_URL,
     MAX_ROUNDS_BLOB,
+    OPEN_METEO_URL,
     PHOTON_LOCATION_ALIASES,
     PHOTON_LOCATIONS_BLOB,
     RAW_CONTAINER,
@@ -726,9 +729,6 @@ class ExtractFastF1:
         self._conn = conn
 
     def extract(self) -> list[dict[str, object]]:
-        FASTF1_CACHE_PATH.mkdir(parents=True, exist_ok=True)
-        fastf1.Cache.configure(cache_dir=str(FASTF1_CACHE_PATH))
-        logging.getLogger("fastf1").setLevel(logging.CRITICAL)
         logger.info("FastF1 extraction started (cache: %s)", FASTF1_CACHE_PATH)
         sessions = self.discover_sessions()
         self.extract_pending_sessions()
@@ -736,6 +736,9 @@ class ExtractFastF1:
         return sessions
 
     def discover_sessions(self) -> list[dict]:
+        FASTF1_CACHE_PATH.mkdir(parents=True, exist_ok=True)
+        fastf1.Cache.configure(cache_dir=str(FASTF1_CACHE_PATH))
+        logging.getLogger("fastf1").setLevel(logging.CRITICAL)
         # Next season's calendar is out long before its first race
         newest_year = date.today().year + 1
         logger.info(
@@ -1340,6 +1343,151 @@ class ExtractJolpiDrivers:
     @staticmethod
     def _blob_name(year: int) -> str:
         return f"{JOLPI_DRIVERS_BLOB_PREFIX}/{year}.parquet"
+
+
+class ExtractOpenMeteo:
+    """Forecasts for the coming sessions. Each run adds rows, so older ones are kept."""
+
+    def __init__(self, conn: Connection) -> None:
+        self._conn = conn
+
+    def extract(self) -> int:
+        if self._event_without_times():
+            logger.info("The next race has no session times yet: reading the calendar")
+            ExtractFastF1(self._conn).discover_sessions()
+        sessions = self._coming_sessions()
+        forecast_at = datetime.now(UTC)
+        rows = []
+        for (season, round_number), group in sessions.groupby(["season_year", "round"]):
+            place = group.iloc[0]
+            if pd.isna(place["latitude"]) or pd.isna(place["longitude"]):
+                logger.warning(
+                    "No coordinates for %s round %s: no forecast", season, round_number
+                )
+                continue
+            hours = self._fetch(place["latitude"], place["longitude"])
+            for session in group.itertuples(index=False):
+                forecast = self._summarize(
+                    hours, session.session_start, session.session_type
+                )
+                if forecast:
+                    rows.append(
+                        {
+                            "season_year": season,
+                            "round": round_number,
+                            "session_type": session.session_type,
+                            "forecast_at": forecast_at,
+                            "session_start": session.session_start,
+                            **forecast,
+                        }
+                    )
+        if rows:
+            self._conn.execute(
+                text(f"""
+                    insert into {FORECAST_TABLE} (
+                        season_year, round, session_type, forecast_at, session_start,
+                        rain_probability, precipitation_mm, air_temp, wind_kmh
+                    )
+                    values (
+                        :season_year, :round, :session_type, :forecast_at,
+                        :session_start, :rain_probability, :precipitation_mm,
+                        :air_temp, :wind_kmh
+                    )
+                """),
+                rows,
+            )
+        self._conn.commit()
+        logger.info("Stored forecasts for %d coming session(s)", len(rows))
+        return len(rows)
+
+    def _event_without_times(self) -> bool:
+        return self._conn.execute(
+            text(f"""
+                select exists (
+                    select from {FASTF1_EVENT_TABLE} e
+                    where e.event_date between now() and now() + :ahead
+                        and not exists (
+                            select from {FASTF1_SESSION_TABLE} s
+                            where s.season_year = e.season_year
+                                and s.round_number = e.round_number
+                                and s.session_start_utc is not null
+                        )
+                )
+            """),
+            {"ahead": timedelta(days=FORECAST_DAYS)},
+        ).scalar_one()
+
+    def _coming_sessions(self) -> pd.DataFrame:
+        # An upcoming round may have no race row yet: use the circuit last raced there
+        sessions = pd.read_sql(
+            text(f"""
+                select s.season_year, s.round_number as round, s.session_name,
+                    s.session_start_utc as session_start,
+                    l.latitude::float as latitude, l.longitude::float as longitude
+                from {FASTF1_SESSION_TABLE} s
+                join {FASTF1_EVENT_TABLE} e using (season_year, round_number)
+                left join lateral (
+                    select r.circuit_id
+                    from formula_one.race r
+                    join {FASTF1_EVENT_TABLE} p
+                        on p.season_year = r.season_year and p.round_number = r.round
+                    where p.location = e.location and r.circuit_id is not null
+                    order by r.season_year = e.season_year and r.round = e.round_number
+                        desc, r.season_year desc, r.round desc
+                    limit 1
+                ) last_race on true
+                left join formula_one.circuit c using (circuit_id)
+                left join formula_one.location l using (location_id)
+                where s.session_start_utc between now() and now() + :ahead
+                order by s.session_start_utc
+            """),
+            self._conn,
+            params={"ahead": timedelta(days=FORECAST_DAYS)},
+        )
+        sessions["session_type"] = (
+            sessions["session_name"]
+            .str.lower()
+            .str.replace(" ", "_")
+            .replace("sprint_shootout", "sprint_qualifying")
+        )
+        return sessions
+
+    @staticmethod
+    def _fetch(latitude: float, longitude: float) -> pd.DataFrame:
+        response = requests.get(
+            OPEN_METEO_URL,
+            params={
+                "latitude": latitude,
+                "longitude": longitude,
+                "hourly": "precipitation_probability,precipitation,"
+                "temperature_2m,wind_speed_10m",
+                "forecast_days": FORECAST_DAYS,
+                "timezone": "UTC",
+            },
+            timeout=(5, 30),
+        )
+        response.raise_for_status()
+        hours = pd.DataFrame(response.json()["hourly"])
+        return hours.set_index(pd.to_datetime(hours.pop("time"), utc=True))
+
+    @staticmethod
+    def _summarize(
+        hours: pd.DataFrame, start: datetime, session_type: str
+    ) -> dict | None:
+        """The forecast over a session, or None if it doesn't reach that far."""
+        end = start + timedelta(hours=2 if session_type == "race" else 1)
+        during = hours[
+            (hours.index > start) & (hours.index < end + timedelta(hours=1))
+        ].dropna(subset=["temperature_2m"])
+        if during.empty or during.index[-1] < end:
+            return None
+        chance = during["precipitation_probability"].max()
+        return {
+            "rain_probability": None if pd.isna(chance) else int(chance),
+            "precipitation_mm": round(float(during["precipitation"].sum()), 2),
+            "air_temp": round(float(during["temperature_2m"].mean()), 1),
+            "wind_kmh": round(float(during["wind_speed_10m"].mean()), 1),
+        }
 
 
 class ExtractWikipedia:

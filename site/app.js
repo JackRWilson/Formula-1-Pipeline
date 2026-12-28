@@ -331,6 +331,40 @@ function resultsTab(race, shown) {
     ${resultTable(session, race.results[session])}`;
 }
 
+// Flags, safety cars and retirements. `rows` is the race prediction of the open stage
+function expectations(race, rows) {
+  const { sessions = [], race: chances } = race.expected ?? {};
+  const risks = (rows ?? []).filter((row) => row.dnf != null).sort((a, b) => b.dnf - a.dnf);
+  if (!chances && !risks.length) return "";
+  const total = risks.reduce((sum, row) => sum + row.dnf, 0);
+  const top = risks[0]?.dnf;
+  return `<section class="expect">${titled("What to expect", "Yellow flags are based on earlier sessions at this track and on recent races elsewhere. The other chances are averages of recent races: past results at a track don't improve them.")}
+    <div class="expect-parts">
+      ${chances ? `<div>
+        <h3>Flags</h3>
+        <table><thead><tr><th>Session</th><th class="num">Yellow flags</th><th class="num">Red flag chance</th></tr></thead><tbody>${sessions
+      .map(({ session, yellow, red }) => `<tr><td>${SESSIONS[session] ?? esc(session)}</td><td class="num">about ${Math.round(yellow)}</td><td class="num">${percent(red)}</td></tr>`)
+      .join("")}</tbody></table>
+        <h3>In a typical race</h3>
+        <table class="rates"><tbody>${[
+        ["Safety car", chances.safety_car],
+        ["Virtual safety car", chances.virtual_safety_car],
+        ["A car out on the first lap", chances.first_lap],
+      ]
+        .map(([name, chance]) => `<tr><th scope="row">${name}</th><td class="num">${percent(chance)}</td></tr>`)
+        .join("")}</tbody></table>
+      </div>` : ""}
+      ${risks.length ? `<div>
+        <h3>Risk of retiring</h3>
+        <p class="note">About ${total.toFixed(1)} retirements expected. The order is only a rough guide: retirements are hard to predict.</p>
+        <table><tbody>${risks
+      .map((row) => `<tr><td class="driver" ${teamStyle(row.team)}>${esc(row.first)} <strong>${esc(row.last)}</strong></td><td class="chance"><div><i style="width:${(70 * row.dnf) / top}%"></i>${percent(row.dnf)}</div></td></tr>`)
+      .join("")}</tbody></table>
+      </div>` : ""}
+    </div>
+  </section>`;
+}
+
 function predictionsTab(race, shown) {
   const { qualifying = {}, race: racing = {} } = race.predictions;
   const available = Object.keys(STAGES).filter((name) => racing[name] || qualifying[name]);
@@ -364,7 +398,25 @@ function predictionsTab(race, shown) {
     <div class="pair" data-show="${show}">
       ${panel("qualifying", qualifyingStage, qualifyingStage && qualifyingStage !== stage ? `Last predicted ${STAGES[qualifyingStage][0].toLowerCase()}.` : "")}
       ${panel("race", racing[stage] ? stage : null, "")}
-    </div>`;
+    </div>
+    ${expectations(race, racing[stage])}`;
+}
+
+// The sessions still to come, until the weekend is over
+function forecastStrip(race) {
+  const coming = (race.forecast ?? []).filter(({ start }) => new Date(start) > Date.now());
+  if (!coming.length) return "";
+  const wet = coming.some(({ session, rain }) => ["qualifying", "race"].includes(session) && rain >= 50);
+  return `<section class="forecast" aria-label="Weather forecast"><h2>Weather forecast</h2>
+    ${wet ? '<p class="wet">Rain is likely. Predictions have been less accurate in wet sessions.</p>' : ""}
+    <dl>${coming
+      .map(
+        ({ session, start, rain, temp, wind }) => `<div${rain >= 50 ? ' class="rainy"' : ""}><dt>${SESSIONS[session] ?? esc(session)}</dt>
+        <dd><b>${rain == null ? "Rain not known" : `${rain}% rain`}</b><span>${Math.round(temp)} °C, wind ${Math.round(wind)} km/h</span><span>${moment(start)}</span></dd></div>`,
+      )
+      .join("")}</dl>
+    <p class="note">Highest chance of rain during each session, in your local time. Forecast by <span class="link" role="link" tabindex="0" data-go="https://open-meteo.com/">Open-Meteo</span>.</p>
+  </section>`;
 }
 
 async function showRace(year, round, wantedTab) {
@@ -389,7 +441,7 @@ async function showRace(year, round, wantedTab) {
       ${trackDrawing(race.circuit)}</div>
       <div class="race-tabs" role="group" aria-label="Race">${tabs.join("")}</div>
     </section>
-    <section class="race-body band">${tab === "results" ? resultsTab(race, shown) : predictionsTab(race, shown)}</section>`;
+    <section class="race-body band">${forecastStrip(race)}${tab === "results" ? resultsTab(race, shown) : predictionsTab(race, shown)}</section>`;
 }
 
 function retentionTable(drivers) {
@@ -458,6 +510,7 @@ const STEPS = {
   extract_drivers: "Read driver details",
   extract_circuits: "Read circuits",
   extract_locations: "Find circuit locations",
+  extract_forecast: "Read the weather forecast",
   transform_and_load: "Load the database",
   predict: "Predict upcoming races",
 };
@@ -530,7 +583,7 @@ async function showPipeline() {
       <dl class="facts">
         <div class="fact ${mark}"><dt>Status</dt><dd><b>${health}</b><span>${detail}</span></dd></div>
         ${fact("Last load", moment(lastLoad), lastLoad ? `${fromNow(lastLoad)}, into the database` : "Loads are recorded from the next run on")}
-        ${fact("Last run", moment(newest?.due_at ?? newest?.started_at), newest ? `Started ${fromNow(newest.started_at)}, ${newest.type === "manual" ? "by hand" : "on schedule"}${check?.status === "success" ? ". No race weekend, so there was nothing to load" : ""}` : "")}
+        ${fact("Last run", moment(newest?.due_at ?? newest?.started_at), newest ? `Started ${fromNow(newest.started_at)}, ${newest.type === "manual" ? "by hand" : "on schedule"}${check?.status === "success" ? ". No race weekend, so only the weather forecast was updated" : ""}` : "")}
         ${next ? fact("Next scheduled run", moment(next.time), `${fromNow(next.time)}, ${esc(next.event.name)}${next.event.confirmed ? "" : " (estimate)"}`) : fact("Next scheduled run", "Not known yet", "Waiting for the next calendar")}
       </dl>
       <div class="pipeline">

@@ -13,7 +13,8 @@ import logging
 import shutil
 import sys
 from collections import defaultdict
-from datetime import UTC, datetime, timezone
+from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
 
@@ -24,8 +25,13 @@ SRC_ROOT = Path(__file__).resolve().parents[1]
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from f1.helpers.constants import FASTF1_EVENT_TABLE, FASTF1_SESSION_TABLE
+from f1.helpers.constants import (
+    FASTF1_EVENT_TABLE,
+    FASTF1_SESSION_TABLE,
+    FORECAST_TABLE,
+)
 from f1.pipeline_status import build_pipeline_page
+from f1.predictions.incidents import add_expectations, load_incidents
 from f1.retention.data import load_retention_dataset
 from f1.retention.model import build_retention_page
 
@@ -122,18 +128,30 @@ PREDICTIONS = """
         p.predicted_position as position, p.is_backtest,
         d.first_name as first, d.last_name as last, c.constructor_name as team,
         p.win_probability::float as win, p.podium_probability::float as podium,
-        p.top10_probability::float as top10
+        p.top10_probability::float as top10, p.dnf_probability::float as dnf
     from formula_one.prediction p
     join formula_one.driver d using (driver_id)
     left join formula_one.constructor c using (constructor_id)
     order by season, round, session, stage, position
 """
 
+# The newest forecast of each session
+FORECASTS = f"""
+    select distinct on (season_year, round, session_type)
+        season_year as season, round, session_type as session, session_start as start,
+        rain_probability as rain, air_temp::float as temp, wind_kmh::float as wind
+    from {FORECAST_TABLE}
+    order by season_year, round, session_type, forecast_at desc
+"""
+
 
 def build_seasons(
-    races: list[dict], results: list[dict], predictions: list[dict]
+    races: list[dict],
+    results: list[dict],
+    predictions: list[dict],
+    forecasts: Sequence[dict] = (),
 ) -> dict[int, list[dict]]:
-    """Races per season, each with its results and predictions attached."""
+    """Races per season, with their results, predictions and forecasts attached."""
     by_race = defaultdict(lambda: defaultdict(list))
     for row in results:
         row = dict(row)
@@ -150,6 +168,11 @@ def build_seasons(
         stages = predicted[key][row.pop("session")]
         stages.setdefault(row.pop("stage"), []).append(row)
 
+    weather = defaultdict(list)
+    for row in sorted(forecasts, key=lambda row: row["start"]):
+        row = dict(row)
+        weather[(row.pop("season"), row.pop("round"))].append(row)
+
     seasons = defaultdict(list)
     for race in races:
         key = (race["season"], race["round"])
@@ -163,6 +186,7 @@ def build_seasons(
                 "results": by_race[key],
                 "predictions": predicted[key],
                 "is_backtest": key in backtests,
+                "forecast": weather[key],
             }
         )
     return dict(seasons)
@@ -201,7 +225,8 @@ def export_site(conn: Connection, path: Path = SITE_DATA_PATH) -> None:
 
     races, predictions = read(RACES), read(PREDICTIONS)
     results = [row for query in RESULTS for row in read(query)]
-    seasons = build_seasons(races, results, predictions)
+    seasons = build_seasons(races, results, predictions, read(FORECASTS))
+    add_expectations(seasons, *load_incidents(conn))
     write_site_data(seasons, path)
     _write(path / "retention.json", build_retention_page(load_retention_dataset(conn)))
     _write(path / "pipeline.json", build_pipeline_page(conn, races))

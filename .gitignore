@@ -31,3 +31,7 @@ artifacts/
 
 # Pipeline run logs
 logs/
+
+# Website data: exported from the database, published from the site-data branch
+site/data/*
+!site/data/.gitkeep

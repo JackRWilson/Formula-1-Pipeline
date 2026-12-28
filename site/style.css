@@ -235,6 +235,29 @@ td { padding: 9px 8px; border-bottom: 1px solid var(--line); }
 .rates th, .rates td { padding: 5px 8px 5px 0; border: 0; }
 .rates .num { color: var(--soft); }
 
+/* Weather on a race page */
+.forecast { margin-bottom: 36px; }
+.forecast h2 { font-size: 26px; margin-bottom: 12px; }
+.forecast dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 0 0 10px; }
+.forecast dl div { padding: 12px 16px 14px; background: var(--tile); border-radius: 10px; border-top: 4px solid var(--line); }
+.forecast dl .rainy { border-color: #60a5fa; }
+.forecast dt { color: var(--soft); font-weight: 700; }
+.forecast dd { margin: 0; }
+.forecast b { display: block; font-size: 20px; }
+.forecast dd span { display: block; font-size: 15px; color: var(--soft); }
+.forecast .wet { margin-bottom: 12px; font-weight: 700; }
+
+/* Flags and retirements on a race page */
+.expect { margin-top: 44px; }
+.expect h2 { font-size: 26px; }
+.expect h3 { font-size: 18px; margin-bottom: 8px; }
+.expect .rates { margin-bottom: 8px; }
+.expect .rates th { width: 70%; }
+.expect .rates .num { color: var(--ink); }
+.expect table + h3 { margin-top: 28px; }
+.expect .chance { width: 45%; }
+.expect-parts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(28px, 3vw, 48px); margin-top: 18px; align-items: start; }
+
 /* Pipeline page */
 .facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: clamp(12px, 1.6vw, 24px); margin: 0 0 40px; }
 .fact { padding: 16px 20px 18px; background: var(--tile); border-radius: 10px; border-top: 4px solid var(--line); }
@@ -262,7 +285,7 @@ footer { background: var(--black); color: var(--soft); padding: 28px max(5vw, 16
   .which { display: flex; margin-top: 18px; }
   .retention, .pipeline { grid-template-columns: minmax(0, 1fr); }
   .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .pair { grid-template-columns: minmax(0, 1fr); }
+  .pair, .expect-parts { grid-template-columns: minmax(0, 1fr); }
   .pair[data-show=race] .qualifying, .pair[data-show=qualifying] .race-panel { display: none; }
 }
 @media (max-width: 960px) { .races { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

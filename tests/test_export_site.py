@@ -1,7 +1,7 @@
 import json
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from f1.export_site import build_seasons, write_site_data
@@ -75,6 +75,20 @@ class ExportSiteTests(unittest.TestCase):
         self.assertEqual(drivers[0]["win"], 0.5)
         self.assertFalse(detail["is_backtest"])
         self.assertEqual(detail["results"], {})
+
+    def test_forecasts_are_in_session_order(self):
+        weather = {"season": 2026, "round": 1, "rain": 60, "temp": 20.0, "wind": 9.0}
+        forecasts = [
+            {**weather, "session": "race", "start": datetime(2026, 3, 3, 14)},
+            {**weather, "session": "qualifying", "start": datetime(2026, 3, 2, 14)},
+        ]
+        first, second = build_seasons([race(1), race(2)], [], [], forecasts)[2026]
+
+        self.assertEqual(
+            [row["session"] for row in first["forecast"]], ["qualifying", "race"]
+        )
+        self.assertNotIn("season", first["forecast"][0])
+        self.assertEqual(second["forecast"], [])
 
 
 if __name__ == "__main__":

@@ -25,7 +25,9 @@ STEPS = """
     from formula_one.pipeline_step
     where run_id in (
         select run_id from formula_one.pipeline_step
-        group by run_id having bool_and(step = 'is_race_weekend') = :only_check
+        group by run_id having bool_and(
+            step in ('migrate', 'is_race_weekend', 'extract_forecast')
+        ) = :only_check
         order by min(started_at) desc limit :runs
     )
     order by started_at
