@@ -14,7 +14,7 @@ import shutil
 import sys
 from collections import defaultdict
 from collections.abc import Sequence
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
 
@@ -31,6 +31,7 @@ from f1.helpers.constants import (
     FORECAST_TABLE,
 )
 from f1.pipeline_status import build_pipeline_page
+from f1.predictions.incidents import add_expectations, load_incidents
 from f1.retention.data import load_retention_dataset
 from f1.retention.model import build_retention_page
 
@@ -127,7 +128,7 @@ PREDICTIONS = """
         p.predicted_position as position, p.is_backtest,
         d.first_name as first, d.last_name as last, c.constructor_name as team,
         p.win_probability::float as win, p.podium_probability::float as podium,
-        p.top10_probability::float as top10
+        p.top10_probability::float as top10, p.dnf_probability::float as dnf
     from formula_one.prediction p
     join formula_one.driver d using (driver_id)
     left join formula_one.constructor c using (constructor_id)
@@ -225,6 +226,7 @@ def export_site(conn: Connection, path: Path = SITE_DATA_PATH) -> None:
     races, predictions = read(RACES), read(PREDICTIONS)
     results = [row for query in RESULTS for row in read(query)]
     seasons = build_seasons(races, results, predictions, read(FORECASTS))
+    add_expectations(seasons, *load_incidents(conn))
     write_site_data(seasons, path)
     _write(path / "retention.json", build_retention_page(load_retention_dataset(conn)))
     _write(path / "pipeline.json", build_pipeline_page(conn, races))

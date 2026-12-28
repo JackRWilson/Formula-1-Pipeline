@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
-from sklearn.linear_model import Ridge
+from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -39,6 +39,7 @@ SEASON_HALFLIFE = 2  # a season this many years back counts half
 SIMULATIONS = 10_000
 RACE_NOISE = 0.85
 BASE_DNF_RATE = 0.12
+DNF_FEATURES = ["driver_dnf_form", "team_dnf_form", "grid"]
 
 
 @dataclass
@@ -108,6 +109,19 @@ def winner_chances(
     weights = minimize(loss, start, jac=True, method="L-BFGS-B").x
     current = ((entries[WINNER_FEATURES] - mean) / scale).to_numpy(dtype=float)
     return _softmax(current @ weights)
+
+
+def dnf_chances(
+    history: pd.DataFrame, entries: pd.DataFrame, season: int
+) -> np.ndarray:
+    """Chance of each entry retiring: mostly higher for cars that start further back."""
+    raced = history[history["dnf"].notna()]
+    weights = 0.5 ** ((season - raced["season_year"]) / SEASON_HALFLIFE)
+    model = make_pipeline(StandardScaler(), LogisticRegression(C=0.1))
+    model.fit(
+        raced[DNF_FEATURES], raced["dnf"], logisticregression__sample_weight=weights
+    )
+    return model.predict_proba(entries[DNF_FEATURES])[:, 1]
 
 
 def _softmax(values: np.ndarray) -> np.ndarray:
@@ -188,7 +202,8 @@ def predict_round(
         weights = ratio[(positions == 1).argmax(axis=1)]
         weights = weights / weights.sum()
     race = _summarize(entries, positions, "race", weights)
-    race["dnf_probability"] = dnf_rate.round(4)
+    expected_grid = entries.assign(grid=grid.mean(axis=0))
+    race["dnf_probability"] = dnf_chances(past, expected_grid, season).round(4)
     outputs.append(race)
     return pd.concat(outputs, ignore_index=True).assign(stage=stage)
 

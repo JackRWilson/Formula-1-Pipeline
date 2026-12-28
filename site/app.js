@@ -331,6 +331,40 @@ function resultsTab(race, shown) {
     ${resultTable(session, race.results[session])}`;
 }
 
+// Flags, safety cars and retirements. `rows` is the race prediction of the open stage
+function expectations(race, rows) {
+  const { sessions = [], race: chances } = race.expected ?? {};
+  const risks = (rows ?? []).filter((row) => row.dnf != null).sort((a, b) => b.dnf - a.dnf);
+  if (!chances && !risks.length) return "";
+  const total = risks.reduce((sum, row) => sum + row.dnf, 0);
+  const top = risks[0]?.dnf;
+  return `<section class="expect">${titled("What to expect", "Yellow flags are based on earlier sessions at this track and on recent races elsewhere. The other chances are averages of recent races: past results at a track don't improve them.")}
+    <div class="expect-parts">
+      ${chances ? `<div>
+        <h3>Flags</h3>
+        <table><thead><tr><th>Session</th><th class="num">Yellow flags</th><th class="num">Red flag chance</th></tr></thead><tbody>${sessions
+      .map(({ session, yellow, red }) => `<tr><td>${SESSIONS[session] ?? esc(session)}</td><td class="num">about ${Math.round(yellow)}</td><td class="num">${percent(red)}</td></tr>`)
+      .join("")}</tbody></table>
+        <h3>In a typical race</h3>
+        <table class="rates"><tbody>${[
+        ["Safety car", chances.safety_car],
+        ["Virtual safety car", chances.virtual_safety_car],
+        ["A car out on the first lap", chances.first_lap],
+      ]
+        .map(([name, chance]) => `<tr><th scope="row">${name}</th><td class="num">${percent(chance)}</td></tr>`)
+        .join("")}</tbody></table>
+      </div>` : ""}
+      ${risks.length ? `<div>
+        <h3>Risk of retiring</h3>
+        <p class="note">About ${total.toFixed(1)} retirements expected. The order is only a rough guide: retirements are hard to predict.</p>
+        <table><tbody>${risks
+      .map((row) => `<tr><td class="driver" ${teamStyle(row.team)}>${esc(row.first)} <strong>${esc(row.last)}</strong></td><td class="chance"><div><i style="width:${(70 * row.dnf) / top}%"></i>${percent(row.dnf)}</div></td></tr>`)
+      .join("")}</tbody></table>
+      </div>` : ""}
+    </div>
+  </section>`;
+}
+
 function predictionsTab(race, shown) {
   const { qualifying = {}, race: racing = {} } = race.predictions;
   const available = Object.keys(STAGES).filter((name) => racing[name] || qualifying[name]);
@@ -364,7 +398,8 @@ function predictionsTab(race, shown) {
     <div class="pair" data-show="${show}">
       ${panel("qualifying", qualifyingStage, qualifyingStage && qualifyingStage !== stage ? `Last predicted ${STAGES[qualifyingStage][0].toLowerCase()}.` : "")}
       ${panel("race", racing[stage] ? stage : null, "")}
-    </div>`;
+    </div>
+    ${expectations(race, racing[stage])}`;
 }
 
 // The sessions still to come, until the weekend is over

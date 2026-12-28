@@ -11,7 +11,10 @@ DRIVERS, ROUNDS = 10, 12
 
 
 def make_frames() -> dict[str, pd.DataFrame]:
-    """Two seasons in which driver 1 is always fastest and driver 10 slowest."""
+    """Two seasons in which driver 1 is always fastest and driver 10 slowest.
+
+    Every fourth round, whoever is last retires.
+    """
     rng = np.random.default_rng(1)
     results, qualifying, grids, practice, stints = [], [], [], [], []
     for season in (2024, 2025):
@@ -27,9 +30,12 @@ def make_frames() -> dict[str, pd.DataFrame]:
                      "q2_seconds": None, "q3_seconds": None,
                      "qualifying_position": order[i]}
                 )
+                out = number % 4 == 0 and order[i] == DRIVERS
                 results.append(
-                    {**key, **team, "session_type": "race", "finish_position": order[i],
-                     "result_status": "CLAS", "laps_completed": 50}
+                    {**key, **team, "session_type": "race",
+                     "finish_position": None if out else order[i],
+                     "result_status": "NC" if out else "CLAS",
+                     "laps_completed": 10 if out else 50}
                 )
                 grids.append({**key, "grid_position": order[i]})
                 for session in ("practice_1", "practice_2"):
@@ -85,6 +91,10 @@ class PredictionTests(unittest.TestCase):
                     )
                     best = session.set_index("driver_id")["expected_position"]
                     self.assertLess(best[1], best[10])
+                risk = out[out["session_type"] == "race"].set_index("driver_id")
+                self.assertLess(
+                    risk["dnf_probability"][1], risk["dnf_probability"][10]
+                )
 
     def test_upcoming_round_is_scored_without_any_weekend_data(self):
         frames = make_frames()

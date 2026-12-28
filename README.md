@@ -123,6 +123,7 @@ The schema is managed with Alembic. Revisions live in `src/f1/migrations/version
 | --- | --- |
 | `features.py` | One row per driver and round: recent driver and team form, practice pace, sprint results and grid. Only uses what is known before the predicted session. |
 | `model.py` | Two ridge regressions, then 10,000 simulated sessions for win, podium, top-10 and per-position probabilities. After qualifying, win chances are averaged with a model trained only on who wins. |
+| `incidents.py` | Expected yellow flags per session, and how often red flags, safety cars and first-lap retirements happen. Worked out while exporting the website, not stored. |
 | `run.py` | Stores predictions for upcoming rounds, or replays past rounds to score the model. |
 
 Each round is predicted in up to three stages, depending on the data available: `pre_weekend`, `post_practice` and `post_qualifying` (race only). Results go to `formula_one.prediction`, keyed by season and round. Once a session has a result its predictions are no longer updated, so they can be shown next to it. `is_backtest` marks predictions made afterwards by a replay.
@@ -137,12 +138,14 @@ python src\f1\predictions\run.py --backfill 2026       # store replayed predicti
 
 Over 2019-2026 the `post_qualifying` favourite won 58% of races, against 54% for the pole-sitter. Settings were chosen on 2019-2023; on 2024-2026 both are at 59%. Judge changes on seasons they were not tuned on: one race moves the 2024-2026 figure by 1.4 points.
 
+The chance of retiring comes from a logistic regression on the grid position and the recent retirements of the driver and team. It is weak: over 2020-2026 the three drivers rated most at risk retired 19% of the time, against 13% of all drivers. A circuit's history helps to predict yellow flags, but not red flags, safety cars or retirements, so those are shown as recent averages.
+
 ## Website
 
 `site/` is **Gridcast**, a static site (no build step) with the season schedule, each race's predictions, each driver's chance of keeping their seat (`src/f1/retention/`) and the state of this pipeline (`src/f1/pipeline_status.py`). Results stay hidden until **Show results** is turned on in Settings. It reads JSON files exported from PostgreSQL:
 
 ```powershell
-python src/f1/export_site.py            # refresh site/data by hand
+python src/f1/export_site.py            # write site/data (not in Git)
 python -m http.server 8000 -d site      # then open http://localhost:8000
 python src/f1/update_tracks.py          # redraw the track outlines, list circuits without one
 ```
