@@ -1,5 +1,6 @@
 """Build the retention dataset: one row per driver and season, with what they did next."""
 
+import logging
 from pathlib import Path
 
 import pandas as pd
@@ -8,8 +9,11 @@ from sqlalchemy.engine import Connection
 
 from f1.predictions.features import TEAM_LINEAGE
 
+logger = logging.getLogger(__name__)
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 QUERY_PATH = PROJECT_ROOT / "sql" / "retention_dataset.sql"
+CONTRACTS_PATH = PROJECT_ROOT / "data" / "reference" / "driver_contracts.csv"
 
 # Drivers with fewer races in a season were stand-ins, without a seat of their own
 MIN_RACES = 5
@@ -60,6 +64,30 @@ def build_retention_dataset(results: pd.DataFrame) -> pd.DataFrame:
     data = _add_outcome(data, races)
     data = data[data["races"] >= MIN_RACES].drop(columns="date_of_birth")
     return data.sort_values(["year", "season_rank"], ignore_index=True)
+
+
+def add_contracts(data: pd.DataFrame, path: Path = CONTRACTS_PATH) -> pd.DataFrame:
+    """Add when each driver's contract ended or ends, from a list kept by hand.
+
+    Only shown on the website: too few seasons are known for the model to learn from.
+    """
+    contracts = pd.read_csv(path, keep_default_na=False).rename(
+        columns={"season_year": "year", "first_name": "first", "last_name": "last"}
+    )
+    contracts["confirmed"] = contracts["confirmed"].eq("yes")
+    names = ["year", "first", "last"]
+    unknown = contracts.merge(data[names], on=names, how="left", indicator=True)
+    unknown = unknown.loc[unknown["_merge"] == "left_only", "last"]
+    if not unknown.empty:
+        logger.warning("Contracts of unknown drivers: %s", ", ".join(unknown))
+    return data.merge(
+        contracts.rename(
+            columns={"confirmed": "contract_confirmed", "note": "contract_note"}
+        ),
+        on=names,
+        how="left",
+        validate="one_to_one",
+    )
 
 
 def _beat_teammate(races: pd.DataFrame, position: str) -> pd.Series:

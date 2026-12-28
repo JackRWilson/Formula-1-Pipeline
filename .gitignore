@@ -22,6 +22,7 @@ data/*
 !data/.gitkeep
 !data/reference/
 !data/reference/curated_circuits.csv
+!data/reference/driver_contracts.csv
 
 # Generated datasets and model outputs
 /data/raw_backup

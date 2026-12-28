@@ -232,6 +232,7 @@ td { padding: 9px 8px; border-bottom: 1px solid var(--line); }
 .retention aside .titled:not(:first-child) { margin-top: 18px; }
 .retention h3 { font-size: 17px; margin-top: 10px; }
 .retention .chance { width: 40%; }
+.until small { display: block; white-space: normal; font-size: 13px; line-height: 1.25; color: var(--soft); }
 .rates th { width: 34%; border: 0; font-size: 16px; font-weight: 400; color: var(--ink); }
 .rates th, .rates td { padding: 5px 8px 5px 0; border: 0; }
 .rates .num { color: var(--soft); }
@@ -319,6 +320,7 @@ footer { background: var(--black); color: var(--soft); padding: 28px max(5vw, 16
   .pos { width: 50px; min-width: 50px; font-size: 15px; }
   .chance { width: 1%; }
   .chance i { display: none; }
+  .retention .chance { width: 1%; }
   .rates .chance { width: 40%; }
   .rates .chance i { display: block; }
   .retention .head { flex-wrap: wrap; }

@@ -152,6 +152,8 @@ python src/f1/update_tracks.py          # redraw the track outlines, list circui
 
 It is published at <https://jackrwilson.github.io/Formula-1-Pipeline/> by `.github/workflows/site.yml`, when `site/` changes on `main` and after every Airflow run. Airflow's last task, `publish_site`, exports the data to `site/data`, so the local site is up to date as well, and pushes it to the `site-data` branch, which replaces `site/data` in the published copy. It needs a GitHub fine-grained token for this repository with **Contents: Read and write**, set as `SITE_GITHUB_TOKEN` in `.env`; without one only the local site is updated. A page that is already open looks for new data every minute and shows it without a reload.
 
+Contract end dates on the Retention page come from `data/reference/driver_contracts.csv`, which is kept by hand because no dataset has them. The 2026 rows come from Motorsport.com, PlanetF1 and The Race (October and November 2026). `confirmed` is `yes` if the team announced the end date. Add rows for a new season with the same driver names as in the database; the model does not use them.
+
 ## Airflow and Docker
 
 `dags/f1_etl.py` runs the normalized relational ETL, the same steps as `src/f1/main.py`, then predicts the upcoming rounds and updates the website:

@@ -462,6 +462,9 @@ async function showRace(year, round, wantedTab) {
 function retentionTable(drivers) {
   const predicted = drivers[0].chance != null;
   const known = drivers[0].outcome != null;
+  const contracts = drivers.some((row) => row.contract_until);
+  const until = (row) =>
+    row.contract_until ? `${row.contract_until}<small>${esc(row.contract_note || (row.contract_confirmed ? "" : "Estimate"))}</small>` : "Not known";
   const next = (row) =>
     ({ stayed: "Stayed", switched: `To ${row.next_team}`, left: "No seat" })[row.outcome];
   const body = drivers.map((row) => {
@@ -470,11 +473,12 @@ function retentionTable(drivers) {
       ${spoilersOn() ? `<td class="pos">${row.season_rank}</td>` : ""}
       <td class="driver" ${teamStyle(row.team)}>${esc(row.first)} <strong>${esc(row.last)}</strong><small>${esc(row.team)}</small></td>
       ${predicted ? `<td class="chance"><div><i style="width:${70 * row.chance}%"></i>${percent(row.chance)}</div></td>` : ""}
+      ${contracts ? `<td class="num until">${until(row)}</td>` : ""}
       ${known ? `<td class="num${right ? " hit" : ""}">${esc(next(row))}</td>` : ""}
     </tr>`;
   });
   return `<table><thead><tr>${spoilersOn() ? '<th><span aria-label="Championship position">Pos</span></th>' : ""}<th>Driver</th>
-    ${predicted ? "<th>Chance of staying</th>" : ""}${known ? '<th class="num">Next season</th>' : ""}</tr></thead>
+    ${predicted ? "<th>Chance of staying</th>" : ""}${contracts ? '<th class="num">Contract until</th>' : ""}${known ? '<th class="num">Next season</th>' : ""}</tr></thead>
     <tbody>${body.join("")}</tbody></table>`;
 }
 
@@ -497,7 +501,7 @@ async function showRetention(wanted) {
     ? drivers[0].chance != null
       ? "Worked out from earlier seasons only. Green means the prediction leaned the right way."
       : "The first seasons in the data have no prediction: the model learns from them."
-    : "Based on results only. The model doesn't know about contracts, retirements or announced moves.";
+    : "Based on results only. The model doesn't know about contracts, retirements or announced moves. Contract dates come from news reports of late 2026: an estimate means the team has not made the end date public. Drivers can still leave early or stay longer.";
   document.title = "Gridcast Retention";
   return `<section class="race-head band"><div class="page-title">
       <h1>${known ? `Who kept their seat for ${year + 1}?` : `Who keeps their seat for ${year + 1}?`}</h1>
