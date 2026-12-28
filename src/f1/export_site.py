@@ -32,7 +32,7 @@ from f1.helpers.constants import (
 )
 from f1.pipeline_status import build_pipeline_page
 from f1.predictions.incidents import add_expectations, load_incidents
-from f1.retention.data import load_retention_dataset
+from f1.retention.data import add_contracts, load_retention_dataset
 from f1.retention.model import build_retention_page
 
 logger = logging.getLogger(__name__)
@@ -228,7 +228,8 @@ def export_site(conn: Connection, path: Path = SITE_DATA_PATH) -> None:
     seasons = build_seasons(races, results, predictions, read(FORECASTS))
     add_expectations(seasons, *load_incidents(conn))
     write_site_data(seasons, path)
-    _write(path / "retention.json", build_retention_page(load_retention_dataset(conn)))
+    retention = add_contracts(load_retention_dataset(conn))
+    _write(path / "retention.json", build_retention_page(retention))
     _write(path / "pipeline.json", build_pipeline_page(conn, races))
     generated = datetime.now(UTC).isoformat(timespec="seconds")
     _write(path / "index.json", {"seasons": sorted(seasons), "generated": generated})
