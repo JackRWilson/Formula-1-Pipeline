@@ -11,6 +11,7 @@ from f1.extract import (
     ExtractF1Site,
     ExtractFastF1,
     ExtractJolpiDrivers,
+    ExtractOpenMeteo,
     ExtractPhoton,
     ExtractWikipedia,
 )
@@ -70,6 +71,8 @@ class ETLProcessor:
 
         with record("transform_and_load"):
             self.transform_and_load()
+        with record("extract_forecast"):
+            self.extract_forecast()
         logger.info("ETL complete in %.1fs", time.perf_counter() - started)
 
     # Each step is one Airflow task
@@ -91,6 +94,10 @@ class ETLProcessor:
 
     def extract_drivers(self) -> None:
         ExtractJolpiDrivers().extract()
+
+    def extract_forecast(self) -> None:
+        """Uses the circuits already in the database, so it can run without the others."""
+        ExtractOpenMeteo(self._conn).extract()
 
     def transform_and_load(self) -> None:
         started = time.perf_counter()

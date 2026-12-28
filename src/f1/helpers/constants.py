@@ -30,6 +30,9 @@ FASTF1_CACHE_PATH = Path(
 # Sessions last up to ~3h with red flags, and timing data is published after that
 FASTF1_READY_HOURS = 4
 
+OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
+FORECAST_TABLE = "formula_one.weather_forecast"
+FORECAST_DAYS = 16  
 WIKIPEDIA_CIRCUITS_URL = "https://en.wikipedia.org/wiki/List_of_Formula_One_circuits"
 MAX_ROUNDS_BLOB = "max_rounds.parquet"
 WIKIPEDIA_CIRCUITS_BLOB = "circuits_raw.parquet"

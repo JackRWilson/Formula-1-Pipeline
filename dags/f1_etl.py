@@ -2,7 +2,8 @@
 then predictions for the upcoming rounds and an update of the website.
 
 The schedule fires every 3 hours all year, but `is_race_weekend` skips the ETL unless
-an event is on. Manually triggered runs always go ahead.
+an event is on; the weather forecast is always updated. Manually triggered runs always
+go ahead.
 
 Each step's outcome is stored in formula_one.pipeline_step for the website's Pipeline
 page. When one fails, or there was no event, `publish_status` still updates the website.
@@ -143,6 +144,10 @@ def f1_etl():
     def extract_drivers() -> None:
         run_etl_step("extract_drivers")
 
+    @task
+    def extract_forecast() -> None:
+        run_etl_step("extract_forecast")
+
     # only runs once every extract has succeeded
     @task
     def transform_and_load() -> None:
@@ -177,10 +182,15 @@ def f1_etl():
     extracts = [extract_f1_site(), extract_fastf1(), extract_drivers(), locations]
     load = transform_and_load()
     predicted = predict()
-    is_race_weekend() >> migrated >> circuits >> locations
-    migrated >> extracts[:3]
-    extracts >> load >> predicted >> publish_site()
-    [migrated, circuits, *extracts, load, predicted] >> publish_status()
+    weekend, forecast = is_race_weekend(), extract_forecast()
+    migrated >> [weekend, forecast]
+    weekend >> circuits >> locations
+    weekend >> extracts[:3]
+    extracts >> load >> predicted
+    [predicted, forecast] >> publish_site()
+    # Not `weekend` itself: it skips the tasks directly after it
+    steps = [migrated, forecast, circuits, *extracts, load, predicted]
+    steps >> publish_status()
 
 
 f1_etl()
