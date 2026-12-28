@@ -170,8 +170,9 @@ select { height: 46px; padding-inline: 12px; font-weight: 700; background: var(-
 .back { min-height: 40px; padding: 0 14px 0 10px; border: 1px solid var(--line); border-radius: 6px; background: none; font-weight: 700; cursor: pointer; }
 .back:hover { background: var(--ink); color: var(--black); }
 .back svg { width: 9px; height: 14px; margin-right: 8px; vertical-align: -1px; fill: none; stroke: currentColor; stroke-width: 2.5; }
-.race-tabs { display: flex; gap: 6px; }
+.race-tabs { display: flex; gap: 6px; overflow-x: auto; }
 .race-tabs button { min-height: 52px; padding: 4px 20px 0; border: 0; border-bottom: 4px solid transparent; background: none; font-size: 17px; color: var(--soft); cursor: pointer; }
+.race-tabs button:focus-visible { outline-offset: -3px; }
 .race-tabs button:hover, .race-tabs button[aria-pressed=true] { color: var(--ink); border-color: var(--red); }
 .race-body { padding-block: 28px 64px; min-height: 50vh; }
 .hidden-note { padding: clamp(28px, 6vw, 64px) 20px; text-align: center; background: var(--tile); border-radius: 10px; }
@@ -248,7 +249,6 @@ td { padding: 9px 8px; border-bottom: 1px solid var(--line); }
 .forecast .wet { margin-bottom: 12px; font-weight: 700; }
 
 /* Flags and retirements on a race page */
-.expect { margin-top: 44px; }
 .expect h2 { font-size: 26px; }
 .expect h3 { font-size: 18px; margin-bottom: 8px; }
 .expect .rates { margin-bottom: 8px; }
@@ -256,6 +256,7 @@ td { padding: 9px 8px; border-bottom: 1px solid var(--line); }
 .expect .rates .num { color: var(--ink); }
 .expect table + h3 { margin-top: 28px; }
 .expect .chance { width: 45%; }
+.expect .stages { margin-top: 12px; }
 .expect-parts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(28px, 3vw, 48px); margin-top: 18px; align-items: start; }
 
 /* Pipeline page */
@@ -302,6 +303,8 @@ footer { background: var(--black); color: var(--soft); padding: 28px max(5vw, 16
 }
 @media (max-width: 720px) {
   .race-title { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .race-tabs { gap: 2px; }
+  .race-tabs button { flex: none; padding-inline: 8px; font-size: 14px; white-space: nowrap; }
   .race-title .track { max-height: 120px; }
 }
 @media (max-width: 600px) {

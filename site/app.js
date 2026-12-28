@@ -331,11 +331,27 @@ function resultsTab(race, shown) {
     ${resultTable(session, race.results[session])}`;
 }
 
-// Flags, safety cars and retirements. `rows` is the race prediction of the open stage
-function expectations(race, rows) {
+// Which predictions to show, and the buttons to pick others
+function stagePicker(available, shown) {
+  // The after-qualifying prediction gives the grid away: start one step earlier
+  const safe = available.filter((name) => shown || name !== "post_qualifying");
+  const stage = available.includes(choice.stage) ? choice.stage : safe.at(-1) || available.at(-1);
+  if (stage) choice.stage = stage; // so that turning results on or off doesn't switch it
+  const buttons = Object.keys(STAGES).map(
+    (name) =>
+      `<button data-stage="${name}" aria-pressed="${name === stage}"${available.includes(name) ? "" : " disabled"}>${STAGES[name][0]}</button>`,
+  );
+  return { stage, buttons: `<div class="choices" role="group" aria-label="Predicted">${buttons.join("")}</div>` };
+}
+
+const canExpect = (race) => Boolean(race.expected || race.predictions.race);
+
+// Flags, safety cars and retirements
+function expectTab(race, shown) {
   const { sessions = [], race: chances } = race.expected ?? {};
-  const risks = (rows ?? []).filter((row) => row.dnf != null).sort((a, b) => b.dnf - a.dnf);
-  if (!chances && !risks.length) return "";
+  const racing = race.predictions.race ?? {};
+  const { stage, buttons } = stagePicker(Object.keys(STAGES).filter((name) => racing[name]), shown);
+  const risks = (racing[stage] ?? []).filter((row) => row.dnf != null).sort((a, b) => b.dnf - a.dnf);
   const total = risks.reduce((sum, row) => sum + row.dnf, 0);
   const top = risks[0]?.dnf;
   return `<section class="expect">${titled("What to expect", "Yellow flags are based on earlier sessions at this track and on recent races elsewhere. The other chances are averages of recent races: past results at a track don't improve them.")}
@@ -357,6 +373,7 @@ function expectations(race, rows) {
       ${risks.length ? `<div>
         <h3>Risk of retiring</h3>
         <p class="note">About ${total.toFixed(1)} retirements expected. The order is only a rough guide: retirements are hard to predict.</p>
+        <div class="stages">${buttons}</div>
         <table><tbody>${risks
       .map((row) => `<tr><td class="driver" ${teamStyle(row.team)}>${esc(row.first)} <strong>${esc(row.last)}</strong></td><td class="chance"><div><i style="width:${(70 * row.dnf) / top}%"></i>${percent(row.dnf)}</div></td></tr>`)
       .join("")}</tbody></table>
@@ -370,14 +387,7 @@ function predictionsTab(race, shown) {
   const available = Object.keys(STAGES).filter((name) => racing[name] || qualifying[name]);
   if (!available.length)
     return `<div class="hidden-note"><h2>No predictions</h2><p>None were made for this race.</p></div>`;
-  // The after-qualifying prediction gives the grid away: start one step earlier
-  const safe = available.filter((name) => shown || name !== "post_qualifying");
-  const stage = available.includes(choice.stage) ? choice.stage : safe.at(-1) || available.at(-1);
-  choice.stage = stage; // so that turning results on or off doesn't switch it
-  const stages = Object.keys(STAGES).map(
-    (name) =>
-      `<button data-stage="${name}" aria-pressed="${name === stage}"${available.includes(name) ? "" : " disabled"}>${STAGES[name][0]}</button>`,
-  );
+  const { stage, buttons } = stagePicker(available, shown);
   // Qualifying has no prediction after it has been run: keep showing the last one
   const lastQualifying = Object.keys(STAGES).filter((name) => qualifying[name]).at(-1);
   const qualifyingStage = qualifying[stage] ? stage : lastQualifying;
@@ -390,7 +400,7 @@ function predictionsTab(race, shown) {
     ? " Worked out after the season, from data available before each session."
     : "";
   const hasResults = ["qualifying", "race"].some((name) => race.results[name]?.length);
-  return `<div class="stages"><div class="choices" role="group" aria-label="Predicted">${stages.join("")}</div>${hint("this prediction", STAGES[stage][1] + made)}
+  return `<div class="stages">${buttons}${hint("this prediction", STAGES[stage][1] + made)}
       ${hasResults ? resultsSwitch(shown) : ""}</div>
     <div class="choices which" role="group" aria-label="Session">${["qualifying", "race"]
       .map((name) => `<button data-session="${name}" aria-pressed="${name === show}">${SESSIONS[name]}</button>`)
@@ -398,8 +408,7 @@ function predictionsTab(race, shown) {
     <div class="pair" data-show="${show}">
       ${panel("qualifying", qualifyingStage, qualifyingStage && qualifyingStage !== stage ? `Last predicted ${STAGES[qualifyingStage][0].toLowerCase()}.` : "")}
       ${panel("race", racing[stage] ? stage : null, "")}
-    </div>
-    ${expectations(race, racing[stage])}`;
+    </div>`;
 }
 
 // The sessions still to come, until the weekend is over
@@ -419,6 +428,12 @@ function forecastStrip(race) {
   </section>`;
 }
 
+const RACE_TABS = {
+  results: ["Results", resultsTab],
+  predictions: ["Predictions", predictionsTab],
+  expect: ["What to expect", expectTab],
+};
+
 async function showRace(year, round, wantedTab) {
   const race = await load(`data/${year}/${round}.json`);
   const key = `${year}/${round}`;
@@ -426,11 +441,11 @@ async function showRace(year, round, wantedTab) {
     Object.assign(choice, { key, tab: null, session: null, stage: null, result: null });
   const shown = spoilersOn() || revealed.has(key);
   const predicted = Object.keys(race.predictions).length > 0;
-  const tab = choice.tab || wantedTab || (predicted ? "predictions" : "results");
+  const names = Object.keys(RACE_TABS).filter((name) => name !== "expect" || canExpect(race));
+  const tab = [choice.tab, wantedTab].find((name) => names.includes(name)) || (predicted ? "predictions" : "results");
   document.title = `Gridcast ${year}`;
-  const tabs = ["results", "predictions"].map(
-    (name) =>
-      `<button data-tab="${name}" aria-pressed="${name === tab}">${name === "results" ? "Results" : "Predictions"}</button>`,
+  const tabs = names.map(
+    (name) => `<button data-tab="${name}" aria-pressed="${name === tab}">${RACE_TABS[name][0]}</button>`,
   );
   return `<section class="race-head band">
       <button class="back" data-go="#/${year}"><svg viewBox="0 0 9 14" aria-hidden="true"><path d="M7.5 1.5 2 7l5.5 5.5"/></svg>Schedule</button>
@@ -441,7 +456,7 @@ async function showRace(year, round, wantedTab) {
       ${trackDrawing(race.circuit)}</div>
       <div class="race-tabs" role="group" aria-label="Race">${tabs.join("")}</div>
     </section>
-    <section class="race-body band">${forecastStrip(race)}${tab === "results" ? resultsTab(race, shown) : predictionsTab(race, shown)}</section>`;
+    <section class="race-body band">${forecastStrip(race)}${RACE_TABS[tab][1](race, shown)}</section>`;
 }
 
 function retentionTable(drivers) {
@@ -662,7 +677,7 @@ async function draw(arrive) {
     const season = info.seasons.includes(year) ? year : currentSeason();
     if (parts[0] === "retention") html = await showRetention(round);
     else if (parts[0] === "pipeline") html = await showPipeline();
-    else html = round ? await showRace(season, round, ["results", "predictions"].find((name) => name === parts[2])) : await showSchedule(season);
+    else html = round ? await showRace(season, round, parts[2]) : await showSchedule(season);
   } catch (error) {
     console.error(error);
     html = `<p class="wait">This page could not be loaded. <span class="link" role="link" tabindex="0" data-go="#/">Back to the schedule</span></p>`;
