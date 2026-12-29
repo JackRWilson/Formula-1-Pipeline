@@ -3,8 +3,9 @@
     python src/f1/export_site.py
 
 index.json lists the seasons, <season>.json has the schedule with podiums, and
-<season>/<round>.json has one race's predictions and results. retention.json has the
-chances of drivers keeping their seat and pipeline.json the state of the pipeline.
+<season>/<round>.json has one race's predictions and results. accuracy.json compares
+those, retention.json has the chances of drivers keeping their seat and pipeline.json
+the state of the pipeline.
 """
 
 import argparse
@@ -30,9 +31,16 @@ from f1.helpers.constants import (
     FASTF1_SESSION_TABLE,
     FORECAST_TABLE,
 )
+from f1.lineup import load_lineup
 from f1.pipeline_status import build_pipeline_page
+from f1.predictions.accuracy import build_accuracy_page
 from f1.predictions.incidents import add_expectations, load_incidents
-from f1.retention.data import add_contracts, load_retention_dataset
+from f1.retention.data import (
+    add_contracts,
+    add_lineup,
+    load_retention_dataset,
+    newcomers,
+)
 from f1.retention.model import build_retention_page
 
 logger = logging.getLogger(__name__)
@@ -228,8 +236,12 @@ def export_site(conn: Connection, path: Path = SITE_DATA_PATH) -> None:
     seasons = build_seasons(races, results, predictions, read(FORECASTS))
     add_expectations(seasons, *load_incidents(conn))
     write_site_data(seasons, path)
-    retention = add_contracts(load_retention_dataset(conn))
-    _write(path / "retention.json", build_retention_page(retention))
+    _write(path / "accuracy.json", build_accuracy_page(seasons))
+    lineup = load_lineup(conn)
+    retention = add_lineup(add_contracts(load_retention_dataset(conn)), lineup)
+    page = build_retention_page(retention)
+    page["newcomers"] = newcomers(retention, lineup)
+    _write(path / "retention.json", page)
     _write(path / "pipeline.json", build_pipeline_page(conn, races))
     generated = datetime.now(UTC).isoformat(timespec="seconds")
     _write(path / "index.json", {"seasons": sorted(seasons), "generated": generated})

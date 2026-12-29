@@ -3,6 +3,7 @@
 // Add future pages (results, drivers, teams) here and in draw()
 const TABS = [
   { name: "Schedule", href: "#/" },
+  { name: "Accuracy", href: "#/accuracy" },
   { name: "Retention", href: "#/retention" },
   { name: "Pipeline", href: "#/pipeline" },
 ];
@@ -459,12 +460,15 @@ async function showRace(year, round, wantedTab) {
     <section class="race-body band">${forecastStrip(race)}${RACE_TABS[tab][1](race, shown)}</section>`;
 }
 
-function retentionTable(drivers) {
+function retentionTable(year, drivers) {
   const predicted = drivers[0].chance != null;
   const known = drivers[0].outcome != null;
   const contracts = drivers.some((row) => row.contract_until);
   const until = (row) =>
     row.contract_until ? `${row.contract_until}<small>${esc(row.contract_note || (row.contract_confirmed ? "" : "Estimate"))}</small>` : "Not known";
+  const announced = !known && drivers.some((row) => row.signed);
+  const seat = (row) =>
+    ({ stayed: "Confirmed", switched: `To ${row.signed_team}`, left: "Lost seat" })[row.signed] ?? "Not known";
   const next = (row) =>
     ({ stayed: "Stayed", switched: `To ${row.next_team}`, left: "No seat" })[row.outcome];
   const body = drivers.map((row) => {
@@ -474,25 +478,41 @@ function retentionTable(drivers) {
       <td class="driver" ${teamStyle(row.team)}>${esc(row.first)} <strong>${esc(row.last)}</strong><small>${esc(row.team)}</small></td>
       ${predicted ? `<td class="chance"><div><i style="width:${70 * row.chance}%"></i>${percent(row.chance)}</div></td>` : ""}
       ${contracts ? `<td class="num until">${until(row)}</td>` : ""}
+      ${announced ? `<td class="num seat${row.signed ? ` ${row.signed}` : ""}">${esc(seat(row))}</td>` : ""}
       ${known ? `<td class="num${right ? " hit" : ""}">${esc(next(row))}</td>` : ""}
     </tr>`;
   });
   return `<table><thead><tr>${spoilersOn() ? '<th><span aria-label="Championship position">Pos</span></th>' : ""}<th>Driver</th>
-    ${predicted ? "<th>Chance of staying</th>" : ""}${contracts ? '<th class="num">Contract until</th>' : ""}${known ? '<th class="num">Next season</th>' : ""}</tr></thead>
+    ${predicted ? "<th>Chance of staying</th>" : ""}${contracts ? '<th class="num">Contract until</th>' : ""}${announced ? `<th class="num">${year + 1} seat</th>` : ""}${known ? '<th class="num">Next season</th>' : ""}</tr></thead>
     <tbody>${body.join("")}</tbody></table>`;
 }
 
-const stayRates = (group) => `<section><h3>${esc(group.title)}</h3>
-  <table class="rates">${group.rows
+// `rows` are [name, count, total]
+const rateTable = (title, rows) => `<section><h3>${esc(title)}</h3>
+  <table class="rates">${rows
     .map(
-      (row) => `<tr><th scope="row">${esc(row.name)}</th>
-      <td class="chance"><div><i style="width:${(80 * row.stayed) / row.drivers}%"></i>${percent(row.stayed / row.drivers)}</div></td>
-      <td class="num">${row.stayed} of ${row.drivers}</td></tr>`,
+      ([name, count, total]) => `<tr><th scope="row">${esc(name)}</th>
+      <td class="chance"><div><i style="width:${(80 * count) / total}%"></i>${percent(count / total)}</div></td>
+      <td class="num">${count} of ${total}</td></tr>`,
     )
     .join("")}</table></section>`;
+const stayRates = ({ title, rows }) => rateTable(title, rows.map((row) => [row.name, row.stayed, row.drivers]));
+
+const newDrivers = (year, drivers) =>
+  drivers.length
+    ? `<p class="note sources">Also on the ${year} grid: ${drivers.map(({ name, team }) => `<b>${esc(name)}</b> (${esc(team)})`).join(", ")}.</p>`
+    : "";
+
+// The articles the contract dates come from
+function contractSources(drivers) {
+  const links = [...new Set(drivers.map((row) => row.contract_source).filter(Boolean))].map(
+    (url) => `<span class="link" role="link" tabindex="0" data-go="${esc(url)}">${esc(new URL(url).hostname.replace("www.", ""))}</span>`,
+  );
+  return links.length ? `<p class="note sources">Contract dates from ${links.join(" and ")}.</p>` : "";
+}
 
 async function showRetention(wanted) {
-  const { seasons, groups, record } = await load("data/retention.json");
+  const { seasons, groups, record, newcomers = [] } = await load("data/retention.json");
   const years = Object.keys(seasons).map(Number);
   const year = years.includes(wanted) ? wanted : years.at(-1);
   const drivers = seasons[year];
@@ -501,7 +521,7 @@ async function showRetention(wanted) {
     ? drivers[0].chance != null
       ? "Worked out from earlier seasons only. Green means the prediction leaned the right way."
       : "The first seasons in the data have no prediction: the model learns from them."
-    : "Based on results only. The model doesn't know about contracts, retirements or announced moves. Contract dates come from news reports of late 2026: an estimate means the team has not made the end date public. Drivers can still leave early or stay longer.";
+    : "Based on results only. The model doesn't know about contracts, retirements or announced moves. Announced seats come from Wikipedia's entry list, which is checked every few hours. Contract dates come from news reports of late 2026: an estimate means the team has not made the end date public. Drivers can still leave early or stay longer.";
   document.title = "Gridcast Retention";
   return `<section class="race-head band"><div class="page-title">
       <h1>${known ? `Who kept their seat for ${year + 1}?` : `Who keeps their seat for ${year + 1}?`}</h1>
@@ -510,13 +530,58 @@ async function showRetention(wanted) {
     <section class="race-body band retention">
       <div>
         <div class="head">${titled("Drivers", note)}${seasonPicker(years, year, "#/retention/")}</div>
-        ${retentionTable(drivers)}
+        ${retentionTable(year, drivers)}
+        ${known ? "" : newDrivers(year + 1, newcomers)}
+        ${contractSources(drivers)}
       </div>
       <aside>
         ${titled("Who tends to stay", `Share of drivers who kept their seat, ${years[0]} to ${years.at(-1) - 1}. A renamed team counts as the same team. Drivers with fewer than five races in a season are left out.`)}
         ${groups.map(stayRates).join("")}
         ${titled("Prediction record", `Always guessing that a driver stays would get ${record.stayed} right, so read the chances as a ranking of who is most at risk.`)}
         <p>Right for <b>${record.correct} of ${record.drivers}</b> drivers since ${record.since}.</p>
+      </aside>
+    </section>`;
+}
+
+function accuracyTable(year, races) {
+  const body = races.map(
+    ({ round, name, favourite, winner, right, podium }) => `<tr>
+      <td><span class="link" role="link" tabindex="0" data-go="#/${year}/${round}">${esc(name.replace(" Grand Prix", ""))}</span></td>
+      <td class="driver" ${teamStyle(favourite.team)}><strong>${esc(favourite.last)}</strong><small>${percent(favourite.win)} to win</small></td>
+      <td class="${right ? "hit" : ""}">${esc(winner.last)}</td>
+      <td class="num">${podium} of 3</td>
+    </tr>`,
+  );
+  return `<table><thead><tr><th>Race</th><th>Favourite</th><th>Winner</th><th class="num">Podium</th></tr></thead>
+    <tbody>${body.join("")}</tbody></table>`;
+}
+
+async function showAccuracy(wanted) {
+  const { seasons, groups, replayed } = await load("data/accuracy.json");
+  const years = Object.keys(seasons).map(Number);
+  document.title = "Gridcast Accuracy";
+  const heading = `<section class="race-head band"><div class="page-title">
+      <h1>How good are the predictions?</h1>
+      <p>Each finished race, next to what was predicted before it started.</p>
+    </div></section>`;
+  if (!years.length)
+    return `${heading}<section class="race-body band"><div class="hidden-note"><h2>Nothing to compare yet</h2><p>The first race with a prediction will appear here.</p></div></section>`;
+  const year = years.includes(wanted) ? wanted : years.at(-1);
+  const span = replayed.length > 1 ? `${replayed[0]} to ${replayed.at(-1)}` : replayed[0];
+  const made = replayed.length
+    ? ` The ${span} predictions were worked out later, from data available before each session.`
+    : "";
+  return `${heading}
+    <section class="race-body band retention">
+      <div>
+        <div class="head">${titled("Races", `The last prediction before each race. Green means the favourite won, and Podium counts how many of the three predicted drivers finished in the top three.${made}`)}${seasonPicker(years, year, "#/accuracy/")}</div>
+        ${spoilersOn()
+      ? accuracyTable(year, seasons[year])
+      : `<div class="hidden-note"><h2>Results are hidden</h2><p>This list shows who won each race.</p>${resultsSwitch(false)}</div>`}
+      </div>
+      <aside>
+        ${titled("How often they were right", `All ${years.length > 1 ? `races from ${years[0]} to ${years.at(-1)}` : `${year} races`}. First on the grid shows how often simply picking that driver would have been right. Favourite's chance of winning compares the chance it was given with how often it then won.`)}
+        ${groups.map(({ title, rows }) => rateTable(title, rows.map((row) => [row.name, row.right, row.total]))).join("")}
       </aside>
     </section>`;
 }
@@ -530,6 +595,7 @@ const STEPS = {
   extract_circuits: "Read circuits",
   extract_locations: "Find circuit locations",
   extract_forecast: "Read the weather forecast",
+  update_lineup: "Read next season's drivers",
   transform_and_load: "Load the database",
   predict: "Predict upcoming races",
 };
@@ -602,7 +668,7 @@ async function showPipeline() {
       <dl class="facts">
         <div class="fact ${mark}"><dt>Status</dt><dd><b>${health}</b><span>${detail}</span></dd></div>
         ${fact("Last load", moment(lastLoad), lastLoad ? `${fromNow(lastLoad)}, into the database` : "Loads are recorded from the next run on")}
-        ${fact("Last run", moment(newest?.due_at ?? newest?.started_at), newest ? `Started ${fromNow(newest.started_at)}, ${newest.type === "manual" ? "by hand" : "on schedule"}${check?.status === "success" ? ". No race weekend, so only the weather forecast was updated" : ""}` : "")}
+        ${fact("Last run", moment(newest?.due_at ?? newest?.started_at), newest ? `Started ${fromNow(newest.started_at)}, ${newest.type === "manual" ? "by hand" : "on schedule"}${check?.status === "success" ? ". No race weekend, so only the weather forecast and next season's drivers were checked" : ""}` : "")}
         ${next ? fact("Next scheduled run", moment(next.time), `${fromNow(next.time)}, ${esc(next.event.name)}${next.event.confirmed ? "" : " (estimate)"}`) : fact("Next scheduled run", "Not known yet", "Waiting for the next calendar")}
       </dl>
       <div class="pipeline">
@@ -679,7 +745,8 @@ async function draw(arrive) {
     tracks ??= await load("tracks.json");
     info ??= await load("data/index.json");
     const season = info.seasons.includes(year) ? year : currentSeason();
-    if (parts[0] === "retention") html = await showRetention(round);
+    if (parts[0] === "accuracy") html = await showAccuracy(round);
+    else if (parts[0] === "retention") html = await showRetention(round);
     else if (parts[0] === "pipeline") html = await showPipeline();
     else html = round ? await showRace(season, round, parts[2]) : await showSchedule(season);
   } catch (error) {

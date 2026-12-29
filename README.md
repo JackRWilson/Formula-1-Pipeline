@@ -103,6 +103,8 @@ The ETL also extracts circuit metadata from Wikipedia into `circuits_raw.parquet
 
 `ExtractOpenMeteo` stores the [Open-Meteo](https://open-meteo.com/) forecast for every session of the next 16 days in `formula_one.weather_forecast`: the highest hourly chance of rain, the total rain, and the average temperature and wind during the session. Each run adds rows instead of replacing them, so past forecasts can be compared with the real weather. The website shows them on the race page. The prediction model does not use them: replaying 2020-2026 with the real weather did not make it more accurate.
 
+`update_lineup` (`src/f1/lineup.py`) reads the drivers signed for the next season from the entry list on Wikipedia's page of that season, into `formula_one.season_lineup`. It reads the season after the last finished one, until its first race. The Retention page shows who is confirmed, and predictions use the signed drivers until the season has started; an open seat keeps its last driver. When the line-up changes, the upcoming rounds are predicted again right away. The chance of staying ignores it, so that the model can still be scored.
+
 `TransformCircuit` normalizes Wikipedia venue rows, filters to circuits used from 2018 onward, and merges curated venue variants from `data/reference/curated_circuits.csv` (currently Bahrain International Outer Circuit). This small, version-controlled file is reference input, not a generated scrape output. Its output uses the physical `circuit_name` as the stable upsert key; `location_city` and `location_country` are staging keys for resolving `location_id`. `TransformLocation` filters Photon results to locations referenced by those circuits and emits `city`, `country`, coordinates, and `elevation_m`. The schema's unique keys on `(city, country)` and `circuit_name` support idempotent upserts. Circuit IDs are database-generated and must be looked up when loading dependent race rows.
 
 Copy `.env.example` to `.env`, start the local PostgreSQL and Azurite services with `docker compose up -d db azurite`, then run `python src\f1\main.py` from the repository root. The scraper requires Chrome. Failed session pages stay marked `failed` and are retried by a later run.
@@ -124,6 +126,7 @@ The schema is managed with Alembic. Revisions live in `src/f1/migrations/version
 | `features.py` | One row per driver and round: recent driver and team form, practice pace, sprint results and grid. Only uses what is known before the predicted session. |
 | `model.py` | Two ridge regressions, then 10,000 simulated sessions for win, podium, top-10 and per-position probabilities. After qualifying, win chances are averaged with a model trained only on who wins. |
 | `incidents.py` | Expected yellow flags per session, and how often red flags, safety cars and first-lap retirements happen. Worked out while exporting the website, not stored. |
+| `accuracy.py` | Compares past predictions with the results. Worked out while exporting the website, not stored. |
 | `run.py` | Stores predictions for upcoming rounds, or replays past rounds to score the model. |
 
 Each round is predicted in up to three stages, depending on the data available: `pre_weekend`, `post_practice` and `post_qualifying` (race only). Results go to `formula_one.prediction`, keyed by season and round. Once a session has a result its predictions are no longer updated, so they can be shown next to it. `is_backtest` marks predictions made afterwards by a replay.
@@ -142,7 +145,7 @@ The chance of retiring comes from a logistic regression on the grid position and
 
 ## Website
 
-`site/` is **Gridcast**, a static site (no build step) with the season schedule, each race's predictions, each driver's chance of keeping their seat (`src/f1/retention/`) and the state of this pipeline (`src/f1/pipeline_status.py`). Results stay hidden until **Show results** is turned on in Settings. It reads JSON files exported from PostgreSQL:
+`site/` is **Gridcast**, a static site (no build step) with the season schedule, each race's predictions, how often the predictions were right (`src/f1/predictions/accuracy.py`), each driver's chance of keeping their seat (`src/f1/retention/`) and the state of this pipeline (`src/f1/pipeline_status.py`). Results stay hidden until **Show results** is turned on in Settings. It reads JSON files exported from PostgreSQL:
 
 ```powershell
 python src/f1/export_site.py            # write site/data (not in Git)
@@ -152,7 +155,13 @@ python src/f1/update_tracks.py          # redraw the track outlines, list circui
 
 It is published at <https://jackrwilson.github.io/Formula-1-Pipeline/> by `.github/workflows/site.yml`, when `site/` changes on `main` and after every Airflow run. Airflow's last task, `publish_site`, exports the data to `site/data`, so the local site is up to date as well, and pushes it to the `site-data` branch, which replaces `site/data` in the published copy. It needs a GitHub fine-grained token for this repository with **Contents: Read and write**, set as `SITE_GITHUB_TOKEN` in `.env`; without one only the local site is updated. A page that is already open looks for new data every minute and shows it without a reload.
 
-Contract end dates on the Retention page come from `data/reference/driver_contracts.csv`, which is kept by hand because no dataset has them. The 2026 rows come from Motorsport.com, PlanetF1 and The Race (October and November 2026). `confirmed` is `yes` if the team announced the end date. Add rows for a new season with the same driver names as in the database; the model does not use them.
+Contract end dates on the Retention page come from `data/reference/driver_contracts.csv`, which is kept by hand because no dataset has them. `source` is the article each date comes from. The 2026 rows were checked against three articles, which are worth reading again before an update:
+
+- [Motorsport.com](http://motorsport.com/f1/news/f1-driver-contracts-how-long-is-each-driver-tied-down-for/10850679/) (13 November 2026), used for every date except Ocon's
+- [PlanetF1](https://www.planetf1.com/news/f1-2026-driver-contract-statuses) (26 November 2026), which marks options and unknown end dates
+- [The Race](https://www.the-race.com/formula-1/f1-driver-contracts-when-do-they-expire.md) (28 October 2026)
+
+They disagree on Leclerc (2028, 2030 or later), and on Lawson and Lindblad (2027 or 2026). `confirmed` is `yes` if the team announced the end date. Add rows for a new season with the same driver names as in the database; the model does not use them.
 
 ## Airflow and Docker
 
@@ -164,9 +173,10 @@ migrate → is_race_weekend → extract_f1_site ──────────�
                           → extract_drivers ───────────────────────┼→ transform_and_load → predict → publish_site
                           → extract_circuits → extract_locations ──┘
         → extract_forecast ─────────────────────────────────────────────────────────────────────→ publish_site
+        → update_lineup ────────────────────────────────────────────────────────────────────────→ publish_site
 ```
 
-- **Schedule:** every 3 hours from 00:00 UTC. `is_race_weekend` reads the FastF1 season calendar and skips the ETL unless an event is on, meaning from its first session until 36 hours after the race starts. Manually triggered runs skip that check. Without an event, the weather forecast is still read, and `publish_status` updates the website with it.
+- **Schedule:** every 3 hours from 00:00 UTC. `is_race_weekend` reads the FastF1 season calendar and skips the ETL unless an event is on, meaning from its first session until 36 hours after the race starts. Manually triggered runs skip that check. Without an event, the weather forecast and next season's line-up are still read, and `publish_status` updates the website with them.
 - **Failures:** each task is retried twice. If any extract still fails, `transform_and_load` does not run. Individual session pages that fail are only marked `failed`, and the next run retries them.
 - **Run history:** each step's start, finish and outcome is stored in `formula_one.pipeline_step`, by `main.py` as well, and shown on the website's Pipeline page. If a step fails, the extra task `publish_status` still updates the website, so the page shows which step it was. Error messages stay in the Airflow logs, because the page is public.
 - **Mid-weekend data:** F1 site pages that are still empty stay `pending` until the race result is published. FastF1 sessions are extracted four hours after they start, so a live session is never saved half-finished. An upcoming race is stored under its event name (`Las Vegas Grand Prix_2026`) until the F1 site publishes its first session, then under the site's name (`Las Vegas_2026`).

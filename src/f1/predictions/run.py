@@ -22,19 +22,24 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 from f1.helpers.constants import FASTF1_EVENT_TABLE
-from f1.predictions.features import KEY, build_features, load_frames
+from f1.lineup import load_lineup
+from f1.predictions.features import KEY, TEAM_LINEAGE, build_features, load_frames
 from f1.predictions.model import STAGES, predict_round
 
 logger = logging.getLogger(__name__)
 
 
 def lineup(
-    frames: dict[str, pd.DataFrame], season: int, round_number: int
+    frames: dict[str, pd.DataFrame],
+    season: int,
+    round_number: int,
+    signed: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Expected drivers of a round without qualifying results.
 
     Taken from the latest session of the weekend that uses the race drivers (FP1 often
     has stand-ins, so it only counts if nothing else ran), else from the last race.
+    Before a season's first race, the drivers `signed` for it replace last year's.
     """
 
     def of_round(frame: pd.DataFrame, session_type: str) -> pd.DataFrame:
@@ -50,6 +55,8 @@ def lineup(
         (races["season_year"] == races["season_year"].iloc[-1])
         & (races["round"] == races["round"].iloc[-1])
     ]
+    if signed is not None and last["season_year"].iloc[0] < season:
+        last = _with_signed(last, signed[signed["season_year"] == season])
     for drivers in (
         of_round(practice, "practice_3"),
         of_round(practice, "practice_2"),
@@ -61,6 +68,23 @@ def lineup(
                 season_year=season, round=round_number
             )
     raise ValueError("No earlier race to take a driver lineup from")
+
+
+def _with_signed(last: pd.DataFrame, signed: pd.DataFrame) -> pd.DataFrame:
+    """The signed drivers, and last season's in the seats that are still open."""
+
+    def seat(drivers: pd.DataFrame) -> pd.Series:
+        return drivers["team"].replace(TEAM_LINEAGE)
+
+    taken = seat(signed).value_counts()
+    left = last[~last["driver_id"].isin(signed["driver_id"].dropna())]
+    # A team that signed one of two drivers has one open seat. Nobody knows which of
+    # its old drivers keeps it, so take the one listed first: the better finisher
+    open_seats = 2 - seat(left).map(taken).fillna(0)
+    left = left.sort_values("finish_position")
+    left = left[left.groupby(seat(left)).cumcount() < open_seats.loc[left.index]]
+    known = signed.dropna(subset=["driver_id"]).astype({"driver_id": "int64"})
+    return pd.concat([known, left])[["driver_id", "team"]]
 
 
 def predict_upcoming(conn: Connection) -> int:
@@ -93,8 +117,9 @@ def predict_upcoming(conn: Connection) -> int:
         .query("session_type == 'qualifying'")[KEY]
         .itertuples(index=False, name=None)
     )
+    signed = load_lineup(conn)
     lineups = [
-        lineup(frames, event.season_year, event.round)
+        lineup(frames, event.season_year, event.round, signed)
         for event in events.itertuples(index=False)
         if (event.season_year, event.round) not in qualified
     ]

@@ -22,6 +22,7 @@ from f1.helpers.constants import (
     RAW_CONTAINER,
     WIKIPEDIA_CIRCUITS_BLOB,
 )
+from f1.lineup import update_lineup
 from f1.load import LoadDatabase
 from f1.transform import (
     TransformCircuit,
@@ -73,6 +74,8 @@ class ETLProcessor:
             self.transform_and_load()
         with record("extract_forecast"):
             self.extract_forecast()
+        with record("update_lineup"):
+            self.update_lineup()
         logger.info("ETL complete in %.1fs", time.perf_counter() - started)
 
     # Each step is one Airflow task
@@ -98,6 +101,14 @@ class ETLProcessor:
     def extract_forecast(self) -> None:
         """Uses the circuits already in the database, so it can run without the others."""
         ExtractOpenMeteo(self._conn).extract()
+
+    def update_lineup(self) -> None:
+        """Predict again if a driver was signed, as `predict` only runs on race weekends."""
+        from f1.predictions.run import predict_upcoming
+
+        if update_lineup(self._conn):
+            predict_upcoming(self._conn)
+        self._conn.commit()
 
     def transform_and_load(self) -> None:
         started = time.perf_counter()

@@ -35,11 +35,11 @@ def record_step(
 
 
 def run_completed(conn: Connection, run_id: str) -> bool:
-    """Whether a run got through both its last steps, which need all the others."""
+    """Whether a run got through its last steps, which need all the others."""
     query = """
-        select count(*) = 2 from formula_one.pipeline_step
+        select count(*) = 3 from formula_one.pipeline_step
         where run_id = :run_id and status = 'success'
-            and step in ('predict', 'extract_forecast')
+            and step in ('predict', 'extract_forecast', 'update_lineup')
     """
     return conn.execute(text(query), {"run_id": run_id}).scalar_one()
 
