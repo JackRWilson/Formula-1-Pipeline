@@ -16,11 +16,14 @@ FEATURES = [
     "races",
 ]
 FIRST_PREDICTED = 2020
-CONTRACT_COLUMNS = [
+# Shown next to the chances, not used by the model
+EXTRA_COLUMNS = [
     "contract_until",
     "contract_confirmed",
     "contract_note",
     "contract_source",
+    "signed",
+    "signed_team",
 ]
 
 GROUPS = {
@@ -70,7 +73,7 @@ def build_retention_page(data: pd.DataFrame) -> dict:
 
     tested = known[known["chance"].notna()]
     columns = ["first", "last", "team", "season_rank", "chance", "outcome", "next_team"]
-    columns += [column for column in CONTRACT_COLUMNS if column in data]
+    columns += [column for column in EXTRA_COLUMNS if column in data]
     return {
         "seasons": {
             str(year): json.loads(drivers[columns].to_json(orient="records"))

@@ -94,6 +94,39 @@ def add_contracts(data: pd.DataFrame, path: Path = CONTRACTS_PATH) -> pd.DataFra
     )
 
 
+def add_lineup(data: pd.DataFrame, lineup: pd.DataFrame) -> pd.DataFrame:
+    """Add what is announced about the seats of the latest season's drivers.
+
+    `signed` is stayed, switched, or left once both of a team's seats have gone to
+    others, and empty while a driver may still sign. Unlike `outcome` it can change,
+    so the model isn't scored on it.
+    """
+    latest = data["year"].max()
+    lineup = lineup[lineup["season_year"] == latest + 1]
+    teams = lineup.dropna(subset=["driver_id"]).set_index("driver_id")["team"]
+    seats = lineup["team"].replace(TEAM_LINEAGE).value_counts()
+
+    current = data["year"] == latest
+    team = data["driver_id"].map(teams).where(current)
+    full = current & data["seat"].map(seats).ge(2)
+    signed = pd.Series(None, index=data.index, dtype=object)
+    signed[full] = "left"
+    signed[team.notna()] = "switched"
+    signed[team.replace(TEAM_LINEAGE) == data["seat"]] = "stayed"
+    return data.assign(signed=signed, signed_team=team)
+
+
+def newcomers(data: pd.DataFrame, lineup: pd.DataFrame) -> list[dict]:
+    """Drivers signed for the next season who had no full-time seat in the latest one."""
+    latest = data["year"].max()
+    had_seat = data.loc[data["year"] == latest, "driver_id"]
+    lineup = lineup[lineup["season_year"] == latest + 1]
+    new = lineup[~lineup["driver_id"].isin(had_seat)]
+    return new.rename(columns={"driver_name": "name"})[["name", "team"]].to_dict(
+        "records"
+    )
+
+
 def _beat_teammate(races: pd.DataFrame, position: str) -> pd.Series:
     """1 if ahead of the teammate, 0 if behind, empty if neither has a position."""
     order = races[position].astype(float).fillna(99)
