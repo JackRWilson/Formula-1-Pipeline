@@ -31,10 +31,16 @@ from f1.helpers.constants import (
     FASTF1_SESSION_TABLE,
     FORECAST_TABLE,
 )
+from f1.lineup import load_lineup
 from f1.pipeline_status import build_pipeline_page
 from f1.predictions.accuracy import build_accuracy_page
 from f1.predictions.incidents import add_expectations, load_incidents
-from f1.retention.data import add_contracts, load_retention_dataset
+from f1.retention.data import (
+    add_contracts,
+    add_lineup,
+    load_retention_dataset,
+    newcomers,
+)
 from f1.retention.model import build_retention_page
 
 logger = logging.getLogger(__name__)
@@ -231,8 +237,11 @@ def export_site(conn: Connection, path: Path = SITE_DATA_PATH) -> None:
     add_expectations(seasons, *load_incidents(conn))
     write_site_data(seasons, path)
     _write(path / "accuracy.json", build_accuracy_page(seasons))
-    retention = add_contracts(load_retention_dataset(conn))
-    _write(path / "retention.json", build_retention_page(retention))
+    lineup = load_lineup(conn)
+    retention = add_lineup(add_contracts(load_retention_dataset(conn)), lineup)
+    page = build_retention_page(retention)
+    page["newcomers"] = newcomers(retention, lineup)
+    _write(path / "retention.json", page)
     _write(path / "pipeline.json", build_pipeline_page(conn, races))
     generated = datetime.now(UTC).isoformat(timespec="seconds")
     _write(path / "index.json", {"seasons": sorted(seasons), "generated": generated})

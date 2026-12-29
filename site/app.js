@@ -460,12 +460,15 @@ async function showRace(year, round, wantedTab) {
     <section class="race-body band">${forecastStrip(race)}${RACE_TABS[tab][1](race, shown)}</section>`;
 }
 
-function retentionTable(drivers) {
+function retentionTable(year, drivers) {
   const predicted = drivers[0].chance != null;
   const known = drivers[0].outcome != null;
   const contracts = drivers.some((row) => row.contract_until);
   const until = (row) =>
     row.contract_until ? `${row.contract_until}<small>${esc(row.contract_note || (row.contract_confirmed ? "" : "Estimate"))}</small>` : "Not known";
+  const announced = !known && drivers.some((row) => row.signed);
+  const seat = (row) =>
+    ({ stayed: "Confirmed", switched: `To ${row.signed_team}`, left: "Lost seat" })[row.signed] ?? "Not known";
   const next = (row) =>
     ({ stayed: "Stayed", switched: `To ${row.next_team}`, left: "No seat" })[row.outcome];
   const body = drivers.map((row) => {
@@ -475,11 +478,12 @@ function retentionTable(drivers) {
       <td class="driver" ${teamStyle(row.team)}>${esc(row.first)} <strong>${esc(row.last)}</strong><small>${esc(row.team)}</small></td>
       ${predicted ? `<td class="chance"><div><i style="width:${70 * row.chance}%"></i>${percent(row.chance)}</div></td>` : ""}
       ${contracts ? `<td class="num until">${until(row)}</td>` : ""}
+      ${announced ? `<td class="num seat${row.signed ? ` ${row.signed}` : ""}">${esc(seat(row))}</td>` : ""}
       ${known ? `<td class="num${right ? " hit" : ""}">${esc(next(row))}</td>` : ""}
     </tr>`;
   });
   return `<table><thead><tr>${spoilersOn() ? '<th><span aria-label="Championship position">Pos</span></th>' : ""}<th>Driver</th>
-    ${predicted ? "<th>Chance of staying</th>" : ""}${contracts ? '<th class="num">Contract until</th>' : ""}${known ? '<th class="num">Next season</th>' : ""}</tr></thead>
+    ${predicted ? "<th>Chance of staying</th>" : ""}${contracts ? '<th class="num">Contract until</th>' : ""}${announced ? `<th class="num">${year + 1} seat</th>` : ""}${known ? '<th class="num">Next season</th>' : ""}</tr></thead>
     <tbody>${body.join("")}</tbody></table>`;
 }
 
@@ -494,6 +498,11 @@ const rateTable = (title, rows) => `<section><h3>${esc(title)}</h3>
     .join("")}</table></section>`;
 const stayRates = ({ title, rows }) => rateTable(title, rows.map((row) => [row.name, row.stayed, row.drivers]));
 
+const newDrivers = (year, drivers) =>
+  drivers.length
+    ? `<p class="note sources">Also on the ${year} grid: ${drivers.map(({ name, team }) => `<b>${esc(name)}</b> (${esc(team)})`).join(", ")}.</p>`
+    : "";
+
 // The articles the contract dates come from
 function contractSources(drivers) {
   const links = [...new Set(drivers.map((row) => row.contract_source).filter(Boolean))].map(
@@ -503,7 +512,7 @@ function contractSources(drivers) {
 }
 
 async function showRetention(wanted) {
-  const { seasons, groups, record } = await load("data/retention.json");
+  const { seasons, groups, record, newcomers = [] } = await load("data/retention.json");
   const years = Object.keys(seasons).map(Number);
   const year = years.includes(wanted) ? wanted : years.at(-1);
   const drivers = seasons[year];
@@ -512,7 +521,7 @@ async function showRetention(wanted) {
     ? drivers[0].chance != null
       ? "Worked out from earlier seasons only. Green means the prediction leaned the right way."
       : "The first seasons in the data have no prediction: the model learns from them."
-    : "Based on results only. The model doesn't know about contracts, retirements or announced moves. Contract dates come from news reports of late 2026: an estimate means the team has not made the end date public. Drivers can still leave early or stay longer.";
+    : "Based on results only. The model doesn't know about contracts, retirements or announced moves. Announced seats come from Wikipedia's entry list, which is checked every few hours. Contract dates come from news reports of late 2026: an estimate means the team has not made the end date public. Drivers can still leave early or stay longer.";
   document.title = "Gridcast Retention";
   return `<section class="race-head band"><div class="page-title">
       <h1>${known ? `Who kept their seat for ${year + 1}?` : `Who keeps their seat for ${year + 1}?`}</h1>
@@ -521,7 +530,8 @@ async function showRetention(wanted) {
     <section class="race-body band retention">
       <div>
         <div class="head">${titled("Drivers", note)}${seasonPicker(years, year, "#/retention/")}</div>
-        ${retentionTable(drivers)}
+        ${retentionTable(year, drivers)}
+        ${known ? "" : newDrivers(year + 1, newcomers)}
         ${contractSources(drivers)}
       </div>
       <aside>
@@ -585,6 +595,7 @@ const STEPS = {
   extract_circuits: "Read circuits",
   extract_locations: "Find circuit locations",
   extract_forecast: "Read the weather forecast",
+  update_lineup: "Read next season's drivers",
   transform_and_load: "Load the database",
   predict: "Predict upcoming races",
 };
@@ -657,7 +668,7 @@ async function showPipeline() {
       <dl class="facts">
         <div class="fact ${mark}"><dt>Status</dt><dd><b>${health}</b><span>${detail}</span></dd></div>
         ${fact("Last load", moment(lastLoad), lastLoad ? `${fromNow(lastLoad)}, into the database` : "Loads are recorded from the next run on")}
-        ${fact("Last run", moment(newest?.due_at ?? newest?.started_at), newest ? `Started ${fromNow(newest.started_at)}, ${newest.type === "manual" ? "by hand" : "on schedule"}${check?.status === "success" ? ". No race weekend, so only the weather forecast was updated" : ""}` : "")}
+        ${fact("Last run", moment(newest?.due_at ?? newest?.started_at), newest ? `Started ${fromNow(newest.started_at)}, ${newest.type === "manual" ? "by hand" : "on schedule"}${check?.status === "success" ? ". No race weekend, so only the weather forecast and next season's drivers were checked" : ""}` : "")}
         ${next ? fact("Next scheduled run", moment(next.time), `${fromNow(next.time)}, ${esc(next.event.name)}${next.event.confirmed ? "" : " (estimate)"}`) : fact("Next scheduled run", "Not known yet", "Waiting for the next calendar")}
       </dl>
       <div class="pipeline">

@@ -235,6 +235,8 @@ td { padding: 9px 8px; border-bottom: 1px solid var(--line); }
 .until small { display: block; white-space: normal; font-size: 13px; line-height: 1.25; color: var(--soft); }
 .retention .hidden-note h2 { padding: 0; border: 0; }
 .retention .hidden-note .switch { justify-content: center; }
+.seat.stayed { color: #4ade80; }
+.seat.left { color: var(--soft); }
 .sources { margin-top: 12px; font-size: 14px; }
 .rates th { width: 34%; border: 0; font-size: 16px; font-weight: 400; color: var(--ink); }
 .rates th, .rates td { padding: 5px 8px 5px 0; border: 0; }
@@ -333,7 +335,10 @@ footer { background: var(--black); color: var(--soft); padding: 28px max(5vw, 16
   .brand img { width: 30px; height: 30px; }
   .top { gap: 6px; }
   #tabs button { padding-inline: 4px; font-size: 14px; }
-  .head + table td, .head + table th { padding-inline: 5px; }
+  .head + table td, .head + table th { padding-inline: 4px; }
+  .head + table th { white-space: normal; font-size: 13px; line-height: 1.3; }
+  .head + table .pos { width: 30px; min-width: 30px; }
+  .head + table .driver { padding-left: 7px; }
   .retention .head + table { font-size: 15px; }
   .brand span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
