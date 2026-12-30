@@ -1,7 +1,4 @@
-ipykernel
 pandas
-matplotlib
-seaborn
 scikit-learn
 sqlalchemy
 alembic
