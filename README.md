@@ -1,4 +1,4 @@
-# Formula 1 Data Engineering and Analysis
+# Formula 1 Pipeline and Analysis
 
 An Airflow pipeline that collects Formula 1 data into PostgreSQL, predicts qualifying and race results, estimates which drivers keep their seat, and publishes it all to a website: **[Gridcast](https://jackrwilson.github.io/Formula-1-Pipeline/)**.
 
